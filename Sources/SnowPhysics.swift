@@ -209,6 +209,10 @@ let layers: [Layer] = [
     var sparkle = false          // crystal flake that twinkles and leaves a warm glint when it lands
     var baseAlpha: CGFloat = 1
     var baseVisualSize: CGFloat = 8
+    var variant: Int = 0         // texture variant for petals/leaves
+    var spinSpeed: CGFloat = 0   // rotation speed for fluttering petals/leaves
+    var driftAngle: CGFloat = 0  // 2D roaming heading for fireflies
+    var visualAspect: CGFloat = 1.0 // height / width ratio (e.g. elongated rain streak)
 
     init(texture: SKTexture) { node = SKSpriteNode(texture: texture) }
 }
@@ -239,27 +243,41 @@ let layers: [Layer] = [
         h = Array(repeating: 0, count: n)
         occ = Array(repeating: false, count: n)
         caps = Self.makeCaps(count: n, maxH: maxH)
-        body.fillColor = NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.955, alpha: 0.97)
         body.strokeColor = .clear
         body.lineWidth = 0
         body.zPosition = 5
-        // deep night-blue layer underneath, like a moonlit shadow (contrasts the warm highlight)
-        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86, alpha: 0.9)
         shade.strokeColor = .clear
         shade.lineWidth = 0
         shade.zPosition = 4
         shade.position = CGPoint(x: 0, y: -1.5)
         rim.fillColor = .clear
-        rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: 0.72)
         rim.blendMode = .add
         rim.lineWidth = 2.2
         rim.lineCap = .round
-        rim.lineJoin = .round
+        rim.lineJoin = .bevel
         rim.zPosition = 5.1
         rim.position = CGPoint(x: 0, y: 0.6)
+        applyTheme(Cfg.ambientTheme)
         parent.addChild(shade)
         parent.addChild(body)
         parent.addChild(rim)
+    }
+
+    func applyTheme(_ theme: AmbientTheme) {
+        body.fillColor = theme.pileFill
+        shade.fillColor = theme.pileShade
+        rim.strokeColor = theme.pileRim
+        rim.lineWidth = theme.isRain ? 1.5 : 2.2
+    }
+
+    func evaporate(by amount: CGFloat) {
+        guard amount > 0 else { return }
+        var changed = false
+        for i in 0..<count where h[i] > 0 {
+            h[i] = max(0, h[i] - amount)
+            changed = true
+        }
+        if changed { dirty = true }
     }
 
     private static func makeCaps(count n: Int, maxH: CGFloat) -> [CGFloat] {
@@ -374,7 +392,8 @@ let layers: [Layer] = [
         let top = CGMutablePath()
         var topStarted = false
         p.move(to: CGPoint(x: minX, y: topY))
-        for c in 0..<count {
+        var c = 0
+        while c < count {
             let pt = CGPoint(x: colX(c), y: topY + h[c])
             p.addLine(to: pt)
             // rim only where there is real snow, so bare edges stay clean
@@ -383,6 +402,8 @@ let layers: [Layer] = [
             } else {
                 topStarted = false
             }
+            if c == count - 1 { break }
+            c = min(count - 1, c + 2)
         }
         p.addLine(to: CGPoint(x: minX + width, y: topY))
         p.closeSubpath()

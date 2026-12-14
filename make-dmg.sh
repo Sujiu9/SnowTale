@@ -3,9 +3,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-APP_SRC="$HOME/Applications/SnowTale.app"
+if [ -n "${1:-}" ]; then
+    APP_SRC="$1"
+elif [ -d "/Applications/SnowTale.app" ]; then
+    APP_SRC="/Applications/SnowTale.app"
+else
+    APP_SRC="$HOME/Applications/SnowTale.app"
+fi
 if [ ! -d "$APP_SRC" ]; then
-    echo "错误：未找到 $APP_SRC，请先运行 ./make-app.sh"
+    echo "错误：未找到 $APP_SRC，请先运行 zsh make-app.sh"
     exit 1
 fi
 
@@ -130,7 +136,7 @@ func drawText(_ str: String, y: CGFloat, size: CGFloat, weight: NSFont.Weight, c
     NSAttributedString(string: str, attributes: attrs).draw(in: CGRect(x: 40, y: y, width: W - 80, height: size + 14))
 }
 
-drawText("SnowTale · 冬日圣诞桌面下雪", y: 382, size: 22, weight: .bold, color: .white)
+drawText("SnowTale · 冬日飘雪 & 雨日童话", y: 382, size: 22, weight: .bold, color: .white)
 drawText("将左侧 SnowTale 拖入右侧「应用程序」文件夹即可完成安装", y: 348, size: 13.5, weight: .medium,
          color: NSColor(calibratedRed: 0.98, green: 0.88, blue: 0.56, alpha: 0.96))
 drawText("首次打开若提示“无法验证开发者 / 包含恶意软件”：", y: 112, size: 12, weight: .semibold,

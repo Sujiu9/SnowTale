@@ -21,11 +21,18 @@ strip -x "$APP/Contents/MacOS/WinterIsComing"
 if [ -d "assets/music" ]; then
     cp -f assets/music/*.mp3 "$APP/Contents/Resources/Music/"
 fi
+if [ -d "assets/rain_buddies" ]; then
+    mkdir -p "$APP/Contents/Resources/RainBuddies"
+    cp -f assets/rain_buddies/*.png "$APP/Contents/Resources/RainBuddies/"
+fi
 if [ -f "assets/AppIcon.icns" ]; then
     cp -f "assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
 if [ -f "assets/screensaver_bg.jpg" ]; then
     cp -f "assets/screensaver_bg.jpg" "$APP/Contents/Resources/screensaver_bg.jpg"
+fi
+if [ -f "LICENSE" ]; then
+    cp -f "LICENSE" "$APP/Contents/Resources/LICENSE"
 fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -44,9 +51,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.6.0</string>
+	<string>1.7.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.6.0</string>
+	<string>1.7.0</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleLocalizations</key>

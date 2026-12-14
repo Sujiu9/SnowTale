@@ -31,8 +31,8 @@ extension SnowScene {
         for entry in windowGarlands.values { entry.node.removeFromParent() }
         windowGarlands.removeAll()
 
-        garlandRoot.isHidden = !Cfg.garlandsEnabled
-        guard Cfg.garlandsEnabled, size.width > 120 else { return }
+        garlandRoot.isHidden = !(Cfg.garlandsEnabled && Cfg.ambientTheme.isWinter)
+        guard Cfg.garlandsEnabled, Cfg.ambientTheme.isWinter, size.width > 120 else { return }
 
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
         let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
@@ -220,24 +220,25 @@ extension SnowScene {
     }
 
     func syncWindowGarlands() {
-        if !Cfg.garlandsEnabled {
+        if !Cfg.garlandsEnabled || !Cfg.ambientTheme.isWinter {
             for entry in windowGarlands.values { entry.node.removeFromParent() }
             windowGarlands.removeAll()
             return
         }
-        let activeIDs = Set(order.prefix(8).map { $0.id })
+        let activeIDs = Set(visibleWindows.prefix(8).map { $0.id })
         for (id, entry) in windowGarlands where !activeIDs.contains(id) {
             entry.node.removeFromParent()
             windowGarlands.removeValue(forKey: id)
         }
-        for item in order.prefix(8) {
+        for item in visibleWindows.prefix(8) {
             let r = item.rect
-            // 仅给顶部未被遮挡的可见窗口挂载精致彩灯
+            // 仅给顶部未被遮挡的可见窗口挂载精致彩灯（独立于「窗口积雪」开关）
             let topMid = CGPoint(x: r.midX, y: r.maxY - 2)
+            let myRaw = orderRawIdx[item.id] ?? Int.max
             var occluded = false
-            for front in order {
-                if front.id == item.id { break }
-                if front.rect.contains(topMid) { occluded = true; break }
+            for occ in frontOccluders {
+                if occ.rawIdx >= myRaw { break }
+                if occ.rect.contains(topMid) { occluded = true; break }
             }
             if occluded || r.width < 140 || r.maxY > size.height - 16 {
                 windowGarlands[item.id]?.node.isHidden = true
@@ -328,8 +329,8 @@ extension SnowScene {
     func rebuildTrees() {
         treeRoot.removeAllChildren()
         trees.removeAll()
-        treeRoot.isHidden = !Cfg.christmasTreesEnabled
-        guard Cfg.christmasTreesEnabled, size.width > 200 else { return }
+        treeRoot.isHidden = !(Cfg.christmasTreesEnabled && Cfg.ambientTheme.isWinter)
+        guard Cfg.christmasTreesEnabled, Cfg.ambientTheme.isWinter, size.width > 200 else { return }
 
         let mode = Cfg.christmasTreePlacement   // 0: 仅 Dock, 1: 仅屏幕底部, 2: Dock + 底部
         if (mode == 0 || mode == 2), let dr = dockRect, dr.width > 120 {
@@ -1436,12 +1437,21 @@ extension SnowScene {
         Cfg.snowOnWindows = on
         if !on {
             for (id, p) in piles {
-                release(p, vel: .zero, id: id)
+                if Cfg.ambientTheme.isRain {
+                    flingRainFromWindow(id: id, vel: .zero)
+                } else {
+                    release(p, vel: .zero, id: id)
+                }
                 p.remove()
             }
             piles.removeAll()
             lastRect.removeAll()
             order.removeAll()
+            if Cfg.ambientTheme.isRain {
+                for et in edgeTrickles { et.node.removeFromParent() }
+                edgeTrickles.removeAll()
+                windowWetness.removeAll()
+            }
             computeOcclusion()
             ground?.redraw()
         }
@@ -1451,7 +1461,9 @@ extension SnowScene {
         Cfg.snowOnDock = on
         if !on {
             if let p = dockPile {
-                release(p, vel: .zero, id: SnowScene.dockID)
+                if !Cfg.ambientTheme.isRain {
+                    release(p, vel: .zero, id: SnowScene.dockID)
+                }
                 p.remove()
                 dockPile = nil
             }
@@ -1464,6 +1476,16 @@ extension SnowScene {
             onDockStatusChange?()
         } else {
             dockAcc = 1.0
+        }
+    }
+
+    func setSnowballsEnabled(_ on: Bool) {
+        Cfg.snowballsEnabled = on
+        if !on {
+            dragBall = nil
+            activeBall = nil
+            for b in balls { b.node.removeFromParent() }
+            balls.removeAll()
         }
     }
 
@@ -1498,10 +1520,12 @@ extension SnowScene {
         r.zPosition = 600
         world.addChild(r)
         reindeer = r
-        if withSanta {
-            Jingle.shared.playSantaArrival()
-        } else if Cfg.jingle {
-            Jingle.shared.play()
+        if Cfg.jingle {
+            if withSanta {
+                Jingle.shared.playSantaArrival()
+            } else {
+                Jingle.shared.play()
+            }
         }
 
         let fly = SKAction.moveTo(x: leftToRight ? size.width + margin : -margin,

@@ -66,6 +66,38 @@ final class PanelBackdropView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func applyTheme(_ theme: AmbientTheme) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.borderColor = theme.accentColor.withAlphaComponent(0.42).cgColor
+        garlandLayer.isHidden = !theme.isWinter
+        switch theme {
+        case .winter:
+            grad.colors = [
+                NSColor(calibratedRed: 0.12, green: 0.15, blue: 0.32, alpha: 0.97).cgColor,
+                NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.24, alpha: 0.97).cgColor,
+                NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.19, alpha: 0.98).cgColor,
+            ]
+            glowTop.colors = [
+                NSColor(calibratedRed: 0.42, green: 0.26, blue: 0.78, alpha: 0.22).cgColor,
+                NSColor(calibratedRed: 0.20, green: 0.56, blue: 0.92, alpha: 0.08).cgColor,
+                NSColor.clear.cgColor,
+            ]
+        case .rain:
+            grad.colors = [
+                NSColor(calibratedRed: 0.08, green: 0.15, blue: 0.24, alpha: 0.97).cgColor,
+                NSColor(calibratedRed: 0.06, green: 0.11, blue: 0.19, alpha: 0.97).cgColor,
+                NSColor(calibratedRed: 0.04, green: 0.08, blue: 0.14, alpha: 0.98).cgColor,
+            ]
+            glowTop.colors = [
+                NSColor(calibratedRed: 0.22, green: 0.64, blue: 0.94, alpha: 0.28).cgColor,
+                NSColor(calibratedRed: 0.14, green: 0.44, blue: 0.72, alpha: 0.10).cgColor,
+                NSColor.clear.cgColor,
+            ]
+        }
+        CATransaction.commit()
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -177,6 +209,15 @@ final class RotatingSnowflakeView: NSView {
             l.position = CGPoint(x: imgView.frame.midX, y: imgView.frame.midY)
         }
         if spinning { ensureAnimation() }
+    }
+
+    func setSymbol(_ name: String) {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .medium)
+        let img = (NSImage(systemSymbolName: name, accessibilityDescription: "SnowTale")
+            ?? NSImage(systemSymbolName: "snowflake", accessibilityDescription: "SnowTale"))?
+            .withSymbolConfiguration(cfg)
+        img?.isTemplate = true
+        imgView.image = img
     }
 
     func setSpinning(_ on: Bool, dimmed: Bool) {
@@ -340,6 +381,19 @@ final class FestiveSliderView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func setSymbol(_ name: String) {
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+        let baseImg = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        let img = baseImg?.withSymbolConfiguration(symCfg)
+        img?.isTemplate = true
+        iconView.image = img
+    }
+
+    func setTrackSnowVisible(_ visible: Bool) {
+        trackSnow?.isHidden = !visible
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func layout() {
@@ -481,6 +535,37 @@ final class PanelSnowOverlayView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    func applyTheme(_ theme: AmbientTheme) {
+        let tint: NSColor = theme.isWinter
+            ? NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.52)
+            : NSColor(calibratedRed: 0.62, green: 0.88, blue: 1.00, alpha: 0.46)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let subs = specksLayer.sublayers {
+            for (idx, d) in subs.enumerated() {
+                let a: CGFloat = idx.isMultiple(of: 5) ? 0.44 : 0.20
+                d.backgroundColor = tint.withAlphaComponent(a).cgColor
+            }
+        }
+        if let dot = PanelTheme.dotCG {
+            let cell = CAEmitterCell()
+            cell.contents = dot
+            cell.birthRate = 8.0
+            cell.lifetime = 7.0
+            cell.velocity = theme.isRain ? 64 : 22
+            cell.velocityRange = 10
+            cell.emissionLongitude = -.pi / 2
+            cell.emissionRange = theme.isRain ? 0.08 : 0.28
+            cell.scale = theme.isRain ? 0.16 : 0.22
+            cell.scaleRange = 0.08
+            cell.alphaRange = 0.25
+            cell.alphaSpeed = -0.06
+            cell.color = tint.cgColor
+            emitter.emitterCells = [cell]
+        }
+        CATransaction.commit()
+    }
+
     override func layout() {
         super.layout()
         guard bounds.width > 100, bounds.height > 100 else { return }
@@ -557,6 +642,13 @@ final class ToggleSwitchView: TapView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func setSymbol(_ name: String) {
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(symCfg)
+        img?.isTemplate = true
+        iconView.image = img
+    }
+
     func refreshAppearance() {
         let kx: CGFloat = isOn ? 20 : 2
         layer?.backgroundColor = (isOn ? onTint : NSColor(calibratedWhite: 1, alpha: 0.20)).cgColor
@@ -580,7 +672,7 @@ final class PillButton: TapView {
          textColor: NSColor = PanelTheme.titleText,
          bg: NSColor = NSColor(calibratedWhite: 1, alpha: 0.08),
          activeBg: NSColor = PanelTheme.accentCyan.withAlphaComponent(0.32),
-         showDot: Bool = false, radius: CGFloat = 12, height: CGFloat = 24) {
+         showDot: Bool = false, radius: CGFloat = 12, height: CGFloat = 24, padX: CGFloat = 9) {
         self.baseColor = bg
         self.activeColor = activeBg
         self.hasDot = showDot
@@ -595,7 +687,7 @@ final class PillButton: TapView {
         stack.orientation = .horizontal
         stack.spacing = 5
         stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 9, bottom: 0, right: 9)
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: padX, bottom: 0, right: padX)
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(label)
         if showDot {
@@ -637,10 +729,14 @@ final class PillButton: TapView {
 final class StripTogglePill: TapView {
     private let dot = NSView()
     private let accent: NSColor
+    private let iconTf: NSTextField
+    private let titleTf: NSTextField
     var isOn: Bool = true { didSet { refresh() } }
 
     init(icon: String, title: String, accent: NSColor) {
         self.accent = accent
+        self.iconTf = makeLabel(icon, size: 13)
+        self.titleTf = makeLabel(title, size: 11, weight: .semibold)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 10
@@ -651,8 +747,6 @@ final class StripTogglePill: TapView {
         dot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 6), dot.heightAnchor.constraint(equalToConstant: 6)])
 
-        let iconTf = makeLabel(icon, size: 13)
-        let titleTf = makeLabel(title, size: 11, weight: .semibold)
         let row = NSStackView(views: [iconTf, titleTf, dot])
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -670,34 +764,90 @@ final class StripTogglePill: TapView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func setContent(icon: String, title: String) {
+        iconTf.stringValue = icon
+        titleTf.stringValue = title
+    }
+
     func refresh() {
-        layer?.backgroundColor = (isOn ? accent.withAlphaComponent(0.22) : PanelTheme.cardBg).cgColor
-        layer?.borderColor = (isOn ? accent.withAlphaComponent(0.68) : PanelTheme.cardBorder).cgColor
-        dot.layer?.backgroundColor = (isOn ? accent : NSColor(calibratedWhite: 1, alpha: 0.22)).cgColor
+        layer?.backgroundColor = (isOn ? accent.withAlphaComponent(0.24) : NSColor(calibratedWhite: 1, alpha: 0.03)).cgColor
+        layer?.borderColor = (isOn ? accent.withAlphaComponent(0.72) : NSColor(calibratedWhite: 1, alpha: 0.11)).cgColor
+        dot.layer?.backgroundColor = (isOn ? accent : NSColor(calibratedWhite: 1, alpha: 0.20)).cgColor
+        titleTf.textColor = isOn ? PanelTheme.titleText : PanelTheme.subText.withAlphaComponent(0.68)
+        iconTf.alphaValue = isOn ? 1.0 : 0.48
     }
 }
 
 final class ActionStripButton: TapView {
+    private let tf: NSTextField
+    private let accent: NSColor
+    private var hovered = false { didSet { refreshStyle() } }
+    private var flashWork: DispatchWorkItem?
+    private var isFlashing = false
+
     init(icon: String, title: String, accent: NSColor) {
+        self.accent = accent
+        self.tf = makeLabel("\(icon) \(title)", size: 10.8, weight: .medium,
+                            color: PanelTheme.titleText.withAlphaComponent(0.88))
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 9
-        layer?.backgroundColor = accent.withAlphaComponent(0.20).cgColor
+        layer?.cornerRadius = 8.5
         layer?.borderWidth = 1
-        layer?.borderColor = accent.withAlphaComponent(0.55).cgColor
 
-        let tf = makeLabel("\(icon) \(title)", size: 11, weight: .semibold,
-                           color: accent.blended(withFraction: 0.65, of: .white) ?? .white)
         tf.alignment = .center
         addSubview(tf)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 28),
+            heightAnchor.constraint(equalToConstant: 26),
             tf.centerYAnchor.constraint(equalTo: centerYAnchor),
             tf.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
             tf.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
         ])
+        refreshStyle()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func setContent(icon: String, title: String) {
+        tf.stringValue = "\(icon) \(title)"
+    }
+
+    private func refreshStyle() {
+        if isFlashing {
+            layer?.backgroundColor = accent.withAlphaComponent(0.32).cgColor
+            layer?.borderColor = accent.withAlphaComponent(0.78).cgColor
+            tf.textColor = .white
+        } else if hovered {
+            layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.11).cgColor
+            layer?.borderColor = accent.withAlphaComponent(0.50).cgColor
+            tf.textColor = .white
+        } else {
+            layer?.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.055).cgColor
+            layer?.borderColor = NSColor(calibratedWhite: 1, alpha: 0.15).cgColor
+            tf.textColor = PanelTheme.titleText.withAlphaComponent(0.86)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        flashWork?.cancel()
+        isFlashing = true
+        refreshStyle()
+        onTap?()
+        let work = DispatchWorkItem { [weak self] in
+            self?.isFlashing = false
+            self?.refreshStyle()
+        }
+        flashWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+    }
+
+    override func mouseUp(with event: NSEvent) {}
 }
 
 final class PresetPill: TapView {

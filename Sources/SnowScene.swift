@@ -42,7 +42,8 @@ final class SnowScene: SKScene {
     var pool: [Flake] = []
     var piles: [Int: Pile] = [:]                 // window number -> snow on top of it
     var lastRect: [Int: CGRect] = [:]
-    var order: [(id: Int, rect: CGRect)] = []    // windows from front to back
+    var order: [(id: Int, rect: CGRect)] = []    // windows participating in snow/rain piles
+    var visibleWindows: [(id: Int, rect: CGRect)] = [] // all visible non-fullscreen windows (garlands, occlusion)
     var frontOccluders: [(rawIdx: Int, rect: CGRect)] = []
     var orderRawIdx: [Int: Int] = [:]
     var runningAppCache: [Int32: NSRunningApplication] = [:]
@@ -150,7 +151,40 @@ final class SnowScene: SKScene {
     var hasFullscreenApp = false
     var onFullscreenChange: ((Bool) -> Void)?
     var onDockStatusChange: (() -> Void)?
+    var onAmbientStatusChange: (() -> Void)?
     static let dockID = -2
+
+    // 可扩展世界通用状态 & 雨日童话专属实体
+    var rainTexture: SKTexture?
+    var waterBeadTexture: SKTexture?
+    var rainRippleTexture: SKTexture?
+    let rainWorldRoot = SKNode()
+    var rainFlood: RainFloodOverlay?
+    var rainIdlePollAcc: CGFloat = 0
+    var cachedRainIdleSeconds: Double = 0
+    var mouseCaptureAcc: CGFloat = 0
+    var edgeTrickles: [EdgeTrickle] = []
+    var edgeTricklePool: [EdgeTrickle] = []
+    var bounceDrops: [BounceDrop] = []
+    var bounceDropPool: [BounceDrop] = []
+    var activeRipples: [ActiveRipple] = []
+    var rippleNodePool: [SKSpriteNode] = []
+    var umbrellaWalkers: [UmbrellaWalker] = []
+    var draggedUmbrella: UmbrellaWalker?
+    var umbrellaDownPos = CGPoint.zero
+    var umbrellaDragOffset = CGPoint.zero
+    var umbrellaDragTarget = CGPoint.zero
+    var umbrellaDragVel = CGVector.zero
+    var rainFishes: [RainFish] = []
+    var windowWetness: [Int: CGFloat] = [:]
+    let lightningOverlay = SKSpriteNode()
+    var lightningCooldown: CGFloat = 24.0
+    var activeSplashes = 0
+    var focusAlpha: CGFloat = 1.0
+    var focusOverrideUntil: CGFloat = 0
+    var isFocusFaded = false
+    var focusPollAcc: CGFloat = 0
+    var rainEvapAcc: CGFloat = 0
 
     // 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗、小企鹅、小麋鹿、姜饼人、北极熊、圣诞小精灵）
     enum BuddyKind: Int, CaseIterable { case puppy, penguin, reindeer, gingerbread, polarBear, elf }
@@ -247,10 +281,12 @@ final class SnowScene: SKScene {
         world.addChild(cannonRoot)
         garlandRoot.zPosition = 20
         addChild(garlandRoot)
+        setupWorldLayers()
         resetGround()
         rebuildGarlands()
         setupBuddiesIfNeeded()
         rebuildTrees()
+        syncWorldVisibility()
         for _ in 0..<Cfg.effectiveTargetFlakes { spawnFlake(y: rnd(0, size.height)) }
         pollWindows(dt: 1.0 / 60.0)
     }
@@ -264,19 +300,18 @@ final class SnowScene: SKScene {
         resetGround()
         rebuildGarlands()
         rebuildTrees()
+        layoutWorldLayers()
     }
 
-    /// Thin deep-blue night band along the top edge only: gives the garland a night sky
-    /// to glow against while leaving the working area of the desktop untouched.
+    /// Thin atmospheric band along the top edge only: gives the garland and theme a backdrop
+    /// while leaving the working area of the desktop untouched.
     func layoutNightSky() {
         let bandH = max(120, size.height * 0.20)
         let img = NSImage(size: NSSize(width: 4, height: 256), flipped: false) { r in
             guard let ctx = NSGraphicsContext.current?.cgContext,
-                  let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
-                      CGColor(red: 0.03, green: 0.07, blue: 0.20, alpha: 0.0),
-                      CGColor(red: 0.04, green: 0.09, blue: 0.24, alpha: 0.10),
-                      CGColor(red: 0.05, green: 0.10, blue: 0.28, alpha: 0.30),
-                  ] as CFArray, locations: [0, 0.55, 1]) else { return false }
+                  let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: Cfg.ambientTheme.skyTopColors as CFArray,
+                                     locations: [0, 0.55, 1]) else { return false }
             ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: r.height), options: [])
             return true
         }
@@ -321,6 +356,7 @@ final class SnowScene: SKScene {
         }
         droppedGifts.removeAll()
         cannonRoot.removeAllChildren()
+        clearRainEntities()
         activeBall = nil
         dragBall = nil
         for b in balls {
@@ -339,7 +375,12 @@ final class SnowScene: SKScene {
     // MARK: Flake pool
 
     func obtain() -> Flake {
-        let f = pool.popLast() ?? Flake(texture: tex!)
+        if let f = pool.popLast() {
+            f.node.isHidden = false
+            flakes.append(f)
+            return f
+        }
+        let f = Flake(texture: tex!)
         world.addChild(f.node)
         flakes.append(f)
         return f
@@ -347,10 +388,21 @@ final class SnowScene: SKScene {
 
     func recycle(at i: Int) {
         let f = flakes[i]
-        f.node.removeFromParent()
+        f.node.isHidden = true
         flakes.swapAt(i, flakes.count - 1)
         flakes.removeLast()
         pool.append(f)
+    }
+
+    func trimFlakesToTarget() {
+        let target = Cfg.effectiveTargetFlakes
+        var normal = 0
+        for i in flakes.indices.reversed() where !flakes[i].isClump {
+            normal += 1
+            if normal > target {
+                recycle(at: i)
+            }
+        }
     }
 
     func spawnFlake(y: CGFloat? = nil, burst: Bool = false) {
@@ -358,31 +410,24 @@ final class SnowScene: SKScene {
         let r = CGFloat.random(in: 0...1)
         let li = r < 0.28 ? 0 : (r < 0.62 ? 1 : 2)   // 28% far, 34% middle, 38% near (richer mid/near snow)
         let L = layers[li]
-        f.inFront = Cfg.flakesInFront && li == 0 && CGFloat.random(in: 0...1) < Cfg.inFrontFraction
+        if Cfg.ambientTheme.isRain {
+            // 雨日让约 35% 雨丝穿过前台大窗口直落底部水面，避免大窗口在顶部吞掉绝大多数雨丝导致“看起来没在下雨”
+            f.inFront = Cfg.flakesInFront && ((li == 0 && CGFloat.random(in: 0...1) < 0.65) || (li == 1 && CGFloat.random(in: 0...1) < 0.45))
+        } else {
+            f.inFront = Cfg.flakesInFront && li == 0 && CGFloat.random(in: 0...1) < Cfg.inFrontFraction
+        }
         f.isClump = false
         f.ignoreID = -1
         f.canSettle = false
         f.settleBelowY = .greatestFiniteMagnitude
         f.discardOnLanding = false
-        f.size = CGFloat.random(in: L.size) * Cfg.flakeSizeScale
-        let speedMul = burst ? rnd(1.15, 1.55) : 1.0
-        f.vel = CGVector(dx: burst ? rnd(-35, 35) : 0, dy: -CGFloat.random(in: L.speed) * Cfg.fallSpeed * speedMul)
-        f.swayAmp = CGFloat.random(in: L.sway)
-        f.swayFreq = rnd(0.6, 1.6)
         f.phase = rnd(0, 6.28)
-        f.windFactor = L.wind
-        // ~40% overall ❄️ crystal flakes: 75% of near + 35% of middle
-        f.sparkle = (li == 2 && CGFloat.random(in: 0...1) < 0.75) || (li == 1 && CGFloat.random(in: 0...1) < 0.35)
-        f.node.texture = f.sparkle ? sparkleTex : tex
-        f.node.zRotation = f.sparkle ? rnd(0, 1.05) : 0
-        f.baseAlpha = CGFloat.random(in: L.alpha)
-        // visual size only (physics / pile growth still use f.size): bigger, richer ❄️ crystals
-        let visual = f.size * 2.2 * (f.sparkle ? 1.95 : 1.25)
-        f.baseVisualSize = visual
         f.node.zPosition = L.z
-        let spawnY = y ?? size.height + rnd(2, 30)
-        f.node.position = CGPoint(x: rnd(-40, size.width + 40), y: spawnY)
-        applyVerticalFade(to: f, atY: spawnY)
+        configureFlakeForCurrentWorld(f, layerIndex: li, burst: burst, keepPosition: false)
+        if let customY = y {
+            f.node.position.y = customY
+            applyWorldParticleVisual(to: f, atY: customY)
+        }
     }
 
     func spawnClump(at p: CGPoint, vel: CGVector, sourceID: Int,
@@ -493,6 +538,7 @@ final class SnowScene: SKScene {
             piles.removeAll()
             lastRect.removeAll()
             order.removeAll()
+            visibleWindows.removeAll()
             for entry in windowGarlands.values { entry.node.removeFromParent() }
             windowGarlands.removeAll()
             reindeer?.removeAllActions()
@@ -500,18 +546,13 @@ final class SnowScene: SKScene {
             reindeer = nil
             view?.window?.ignoresMouseEvents = true
         } else {
-            ground?.allowMoundGrowth = true
-            ground?.body.isHidden = false
-            ground?.shade.isHidden = false
-            ground?.rim.isHidden = false
-            cannonRoot.isHidden = false
-            for b in buddies { b.root.isHidden = false }
-            treeRoot.isHidden = !Cfg.christmasTreesEnabled
-            for b in balls { b.node.isHidden = false }
-            for g in droppedGifts { g.node.isHidden = false }
+            ground?.allowMoundGrowth = Cfg.ambientTheme.isWinter
+            ground?.body.isHidden = !Cfg.ambientTheme.isWinter
+            ground?.shade.isHidden = !Cfg.ambientTheme.isWinter
+            ground?.rim.isHidden = !Cfg.ambientTheme.isWinter
+            syncWorldVisibility()
             dockAcc = 1.0
             updateDock()
-            syncTreeTargets()
         }
     }
 
@@ -525,19 +566,23 @@ final class SnowScene: SKScene {
             pollWindows(dt: pollAcc)
             pollAcc = 0
         }
-        stepGarlands(dt)
+        let isWinter = Cfg.ambientTheme.isWinter
+        if isWinter { stepGarlands(dt) }
+        stepWorldLayers(dt)
         stepFlakes(dt)
-        stepSantaGifts(dt)
-        if !hasFullscreenApp {
-            stepTrees(dt)
-            stepBuddies(dt)
+        if isWinter {
+            stepSantaGifts(dt)
+            if !hasFullscreenApp {
+                stepTrees(dt)
+                stepBuddies(dt)
+            }
+            stepMeteor(dt)
+            if !hasFullscreenApp {
+                stepDockHoverShake()
+            }
         }
-        stepMeteor(dt)
-        if !hasFullscreenApp {
-            stepDockHoverShake()
-        }
-        updateMouseCapture()
-        if !hasFullscreenApp {
+        updateMouseCapture(dt: dt)
+        if isWinter && !hasFullscreenApp {
             if Cfg.snowballsEnabled {
                 if let b = dragBall { stepDrag(b, dt) } else { updateRolling() }
             } else {
@@ -546,18 +591,20 @@ final class SnowScene: SKScene {
             }
             stepBalls(dt)
         }
-        if cleanupActive {
-            stepCleanup(dt)
-        } else if !hasFullscreenApp {
-            cleanupCheckAcc += dt
-            if cleanupCheckAcc >= 1.0 {
-                cleanupCheckAcc = 0
-                // Sweep when the ground fills up, or on a fixed timer since the last sweep
-                if Cfg.autoClear && (groundFullness() >= Cfg.cleanupThreshold || t - lastSweepT >= Cfg.sweepInterval) {
-                    startCleanup()
-                }
-                if !cleanupActive, reindeer == nil, t - lastReindeerT >= Cfg.reindeerInterval {
-                    startReindeer()
+        if isWinter {
+            if cleanupActive {
+                stepCleanup(dt)
+            } else if !hasFullscreenApp {
+                cleanupCheckAcc += dt
+                if cleanupCheckAcc >= 1.0 {
+                    cleanupCheckAcc = 0
+                    // Sweep when the ground fills up, or on a fixed timer since the last sweep
+                    if Cfg.autoClear && (groundFullness() >= Cfg.cleanupThreshold || t - lastSweepT >= Cfg.sweepInterval) {
+                        startCleanup()
+                    }
+                    if !cleanupActive, reindeer == nil, t - lastReindeerT >= Cfg.reindeerInterval {
+                        startReindeer()
+                    }
                 }
             }
         }
@@ -578,14 +625,33 @@ final class SnowScene: SKScene {
         return nil
     }
 
-    func updateMouseCapture() {
+    func updateMouseCapture(dt: CGFloat = 1.0) {
         guard let w = view?.window else { return }
+        let isDragging = draggedUmbrella != nil || draggedBuddy != nil || draggedTree != nil || dragBall != nil
+        // 非拖拽时按 ~15Hz 节流查询鼠标位置，大幅减少每帧 WindowServer IPC
+        if !isDragging {
+            mouseCaptureAcc += dt
+            guard mouseCaptureAcc >= 0.065 else { return }
+            mouseCaptureAcc = 0
+        }
+        // 若拖拽中意外丢失 mouseUp（例如切换桌面、锁屏、快捷键切焦点），自动释放拖拽状态，防止透明层持续吃掉点击
+        if NSEvent.pressedMouseButtons == 0 {
+            if let u = draggedUmbrella { u.dragging = false; u.gliding = true; draggedUmbrella = nil }
+            if draggedBuddy != nil { draggedBuddy = nil }
+            if draggedTree != nil { draggedTree = nil }
+            if let b = dragBall { b.dragging = false; dragBall = nil }
+        }
         if hasFullscreenApp {
             if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
             return
         }
         let m = NSEvent.mouseLocation
         let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(m) ?? false
+        if Cfg.ambientTheme.isRain {
+            let capture = draggedUmbrella != nil || (!overPanel && umbrellaAt(m) != nil)
+            if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
+            return
+        }
         let hitBall = Cfg.snowballsEnabled && ballAt(m) != nil
         let hitBuddy = buddyAt(m) != nil
         let hitGift = giftAt(m) != nil
@@ -621,6 +687,20 @@ final class SnowScene: SKScene {
 
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
+        if Cfg.ambientTheme.isRain {
+            if let u = umbrellaAt(m) {
+                u.dragging = true
+                u.gliding = false
+                u.windowPile = nil
+                u.onDock = false
+                draggedUmbrella = u
+                umbrellaDownPos = m
+                umbrellaDragTarget = m
+                umbrellaDragVel = .zero
+                umbrellaDragOffset = CGPoint(x: u.x - m.x, y: u.y - m.y)
+            }
+            return
+        }
         if let buddy = buddyAt(m) {
             removeParachute(buddy, floatAway: false)
             if let ln = buddy.ladderNode { ln.removeFromParent(); buddy.ladderNode = nil }
@@ -689,6 +769,11 @@ final class SnowScene: SKScene {
 
     override func mouseDragged(with event: NSEvent) {
         let m = event.location(in: self)
+        if draggedUmbrella != nil {
+            umbrellaDragVel = CGVector(dx: (m.x - umbrellaDragTarget.x) * 30, dy: (m.y - umbrellaDragTarget.y) * 30)
+            umbrellaDragTarget = m
+            return
+        }
         if draggedBuddy != nil {
             buddyDragTarget = m
             return
@@ -701,6 +786,19 @@ final class SnowScene: SKScene {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let u = draggedUmbrella {
+            draggedUmbrella = nil
+            u.dragging = false
+            let m = event.location(in: self)
+            if hypot(m.x - umbrellaDownPos.x, m.y - umbrellaDownPos.y) < 8 {
+                triggerUmbrellaReaction(u)
+            } else {
+                u.gliding = true
+                u.vx = max(-360, min(360, umbrellaDragVel.dx * 0.45))
+                u.vy = max(-180, min(260, umbrellaDragVel.dy * 0.45))
+            }
+            return
+        }
         if let tr = draggedTree {
             draggedTree = nil
             let m = event.location(in: self)
@@ -1425,10 +1523,16 @@ final class SnowScene: SKScene {
         // vanish silently (no snow burst) and arriving ones must not look "dragged"
         let spaceSwitching = t < spaceGraceUntil
 
-        // Closed / minimized windows (or Snow on Windows disabled): drop snow
+        // Closed / minimized windows (or Snow on Windows disabled): drop snow / rain
         let alive = Cfg.snowOnWindows ? Set(newOrder.map { $0.id }) : Set<Int>()
         for (id, pile) in piles where !alive.contains(id) {
-            if !spaceSwitching { release(pile, vel: .zero, id: id) }
+            if !spaceSwitching {
+                if Cfg.ambientTheme.isRain {
+                    flingRainFromWindow(id: id, vel: .zero)
+                } else {
+                    release(pile, vel: .zero, id: id)
+                }
+            }
             pile.remove()
             piles[id] = nil
             lastRect[id] = nil
@@ -1456,11 +1560,16 @@ final class SnowScene: SKScene {
                         pile.remove()
                         piles[id] = Pile(minX: pileMinX, topY: r.maxY, width: pileW, maxH: Cfg.windowPileMax, parent: world)
                     } else if abs(old.minX - r.minX) > 0.3 || abs(old.maxY - r.maxY) > 0.3 {
-                        // Window dragged: fling the snow off
+                        // Window dragged: fling the snow/water off
                         let v = CGVector(dx: (r.minX - old.minX) / dt, dy: (r.maxY - old.maxY) / dt)
                         pile.minX = pileMinX
                         pile.topY = r.maxY
-                        release(pile, vel: v, id: id)
+                        if Cfg.ambientTheme.isRain {
+                            flingRainFromWindow(id: id, vel: v)
+                            pile.clear()
+                        } else {
+                            release(pile, vel: v, id: id)
+                        }
                         // Fast window yank or buddy/gift/tree stranded past the edge: drop onto whatever is below
                         let speed = hypot(v.dx, v.dy)
                         for buddy in buddies where buddy.windowPile === pile && !buddy.falling {
@@ -1496,6 +1605,7 @@ final class SnowScene: SKScene {
                 lastRect[id] = r
             }
         }
+        visibleWindows = newOrder
         order = Cfg.snowOnWindows ? newOrder : []
         frontOccluders = newOccluders
         orderRawIdx = newRawIdx
@@ -1734,7 +1844,7 @@ final class SnowScene: SKScene {
                 let x = g.colX(c)
                 let pt = CGPoint(x: x, y: 1)
                 var o = false
-                for item in order where item.rect.contains(pt) { o = true; break }
+                for item in visibleWindows where item.rect.contains(pt) { o = true; break }
                 if o != g.occ[c] {
                     g.occ[c] = o
                     if o { g.h[c] = 0 }
@@ -1764,7 +1874,7 @@ final class SnowScene: SKScene {
     }
 
     func stepFlakes(_ dt: CGFloat) {
-        // A few sines at different frequencies add up to gusty wind, scaled by snow intensity + user windBias
+        let isRain = Cfg.ambientTheme.isRain
         let gust = (14 * sin(t * 0.11) + 9 * sin(t * 0.37 + 1.3) + 6 * sin(t * 0.9 + 0.4)) * Cfg.gustScale
         let wind = Cfg.windBias * 150 + gust
         var normal = 0
@@ -1781,12 +1891,19 @@ final class SnowScene: SKScene {
                 p.y += f.vel.dy * dt
             } else {
                 let sway = sin(t * f.swayFreq + f.phase) * f.swayAmp
-                p.x += (wind * f.windFactor + sway) * dt
+                let vx = wind * f.windFactor + sway
+                p.x += vx * dt
                 p.y += f.vel.dy * dt
+                if isRain {
+                    f.node.zRotation = atan2(vx, max(60, -f.vel.dy))
+                }
                 if p.x < -40 { p.x += size.width + 80 } else if p.x > size.width + 40 { p.x -= size.width + 80 }
             }
 
             var gone = false
+            var hitWindowID: Int? = nil
+            var hitSurfaceY: CGFloat = p.y
+            let depositScale: CGFloat = isRain ? 0.22 : 1.0
             let deposit = !f.discardOnLanding && (f.canSettle || (!cleanupActive && t >= cleanupGraceUntil))
             func canLand(on pile: Pile) -> Bool {
                 !f.canSettle || pile.topY < f.settleBelowY - 0.5
@@ -1794,45 +1911,70 @@ final class SnowScene: SKScene {
             func ignores(_ id: Int) -> Bool {
                 f.isClump && f.ignoreID == id && (f.canSettle || t < f.ignoreUntil)
             }
+
             if !hasFullscreenApp && p.y < prevY {
-                // The Dock is always in front of every window, so check it first
-                if let d = dockPile, canLand(on: d), let c = d.col(at: p.x), !ignores(SnowScene.dockID) {
+                // 雨日：雨滴打在撑伞小伙伴的小伞顶上也会弹起精致小水花！
+                if isRain && Cfg.rainUmbrellaEnabled && !umbrellaWalkers.isEmpty {
+                    for u in umbrellaWalkers where !u.root.isHidden {
+                        let canopyY = u.y + 56
+                        if abs(p.x - u.x) < 24 && prevY >= canopyY && p.y < canopyY {
+                            hitSurfaceY = canopyY
+                            gone = true
+                            break
+                        }
+                    }
+                }
+                // Dock
+                if !gone, let d = dockPile, canLand(on: d), let c = d.col(at: p.x), !ignores(SnowScene.dockID) {
                     let s = d.surface(c)
                     if prevY >= s && p.y < s {
                         if deposit {
-                            d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16) * Cfg.dockGain)
-                            // 随风飘入 Dock 底部与桌面之间的缝隙，让缝隙与两侧地面同步均匀积起一层薄雪
-                            if !f.isClump, let g = ground, let gc = g.col(at: p.x), !g.occ[gc] {
+                            d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16 * depositScale) * Cfg.dockGain)
+                            if !isRain && !f.isClump, let g = ground, let gc = g.col(at: p.x), !g.occ[gc] {
                                 g.add(at: gc, amount: f.size * 0.15)
                             }
                         }
                         if !f.isClump { Stats.shared.addFlakeLanded() }
+                        hitSurfaceY = s
                         gone = true
                     }
                 }
-                // Then check window tops, front to back
-                if !gone && !f.inFront { for item in order {
-                    guard let pile = piles[item.id] else { continue }
-                    if !canLand(on: pile) || ignores(item.id) { continue }
-                    guard let c = pile.col(at: p.x), !pile.occ[c] else { continue }
-                    let s = pile.surface(c)
-                    if prevY >= s && p.y < s {
-                        if deposit { pile.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.16) }
-                        if !f.isClump { Stats.shared.addFlakeLanded() }
-                        gone = true
-                        break
+                // Window tops (front to back)
+                if !gone && !f.inFront {
+                    for item in order {
+                        guard let pile = piles[item.id] else { continue }
+                        if !canLand(on: pile) || ignores(item.id) { continue }
+                        guard let c = pile.col(at: p.x), !pile.occ[c] else { continue }
+                        let s = pile.surface(c)
+                        if prevY >= s && p.y < s {
+                            if deposit { pile.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.16 * depositScale) }
+                            if !f.isClump { Stats.shared.addFlakeLanded() }
+                            hitWindowID = item.id
+                            hitSurfaceY = s
+                            gone = true
+                            break
+                        }
                     }
-                } }
-                // Finally the bottom of the screen (outside Dock)
-                if !gone, let g = ground, canLand(on: g), let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if deposit && !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
-                    if !f.isClump { Stats.shared.addFlakeLanded() }
-                    gone = true
+                }
+                // Bottom surface: 雨日落进底部活水水面，冬日落进地面雪堆
+                if !gone {
+                    if isRain {
+                        let waterY = rainFlood?.surfaceY(at: p.x, time: t) ?? 8
+                        if prevY >= waterY && p.y < waterY {
+                            hitSurfaceY = waterY
+                            if !f.isClump { Stats.shared.addFlakeLanded() }
+                            gone = true
+                        }
+                    } else if let g = ground, canLand(on: g), let c = g.col(at: p.x), p.y < g.surface(c) {
+                        if deposit && !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                        if !f.isClump { Stats.shared.addFlakeLanded() }
+                        hitSurfaceY = g.surface(c)
+                        gone = true
+                    }
                 }
             }
             let landed = gone
             if !gone {
-                // Flakes that fall "behind" a window disappear
                 if !f.inFront && !f.canSettle {
                     for item in order where item.rect.contains(p) { gone = true; break }
                 }
@@ -1841,14 +1983,22 @@ final class SnowScene: SKScene {
             }
 
             if gone {
-                if landed && f.sparkle && !f.isClump {
-                    spawnSnowGlint(at: CGPoint(x: p.x, y: p.y + 1))
+                if landed && !f.isClump {
+                    if isRain {
+                        handleRainImpact(at: p, windowID: hitWindowID, surfaceTopY: hitSurfaceY)
+                    } else if f.sparkle {
+                        spawnSnowGlint(at: CGPoint(x: p.x, y: p.y + 1))
+                    }
                 }
                 recycle(at: i)
             } else {
                 if !f.isClump {
-                    applyVerticalFade(to: f, atY: p.y)
-                    if f.sparkle { f.node.zRotation += dt * 0.5 }
+                    if !isRain {
+                        applyWorldParticleVisual(to: f, atY: p.y)
+                        if f.sparkle {
+                            f.node.zRotation += dt * 0.5
+                        }
+                    }
                 }
                 f.node.position = p
                 if !f.isClump { normal += 1 }
@@ -1856,20 +2006,19 @@ final class SnowScene: SKScene {
             i -= 1
         }
 
-        // Top up flakes (max 14 per frame so switching to blizzard fills the sky quickly)
         if snowfallEnabled {
             let deficit = min(14, Cfg.effectiveTargetFlakes - normal)
             if deficit > 0 { for _ in 0..<deficit { spawnFlake() } }
         }
     }
 
-    /// Small warm-gold flash where a crystal flake touches the snow (capped so it stays cheap).
+    /// Small themed flash where a crystal flake / petal touches the surface (capped so it stays cheap).
     func spawnSnowGlint(at pt: CGPoint) {
         guard activeGlints < 24, let bt = bulbTex else { return }
         activeGlints += 1
         let g = SKSpriteNode(texture: bt)
         g.size = CGSize(width: 14, height: 14)
-        g.color = NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.42, alpha: 1)
+        g.color = Cfg.ambientTheme.glintColor
         g.colorBlendFactor = 1
         g.blendMode = .add
         g.alpha = 0.9

@@ -2,7 +2,7 @@
 /WinterIsComing
 *.app/
 *.dSYM/
-*_rw.dmg
+*.dmg
 
 # macOS & editor files
 .DS_Store
