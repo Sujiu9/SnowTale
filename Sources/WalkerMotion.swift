@@ -38,6 +38,18 @@ extension DesktopWorld {
         for u in umbrellaWalkers {
             let wasOnDock = u.onDock
             u.dockCooldown = max(0, u.dockCooldown - dt)
+            let isResting: Bool
+            let isBurst: Bool
+            switch u.behavior {
+            case .idleLook, .waveAtYou: isResting = true; isBurst = false
+            case .dashBurst, .chaseBuddy, .crouchHop: isResting = false; isBurst = true
+            default: isResting = false; isBurst = false
+            }
+            let mindTick = u.mind.step(dt: dt, resting: isResting, activeBurst: isBurst)
+            if mindTick && size.width > 10 {
+                let zone = max(0, min(4, Int((u.x / size.width) * 5)))
+                u.mind.memory.recordZone(zone)
+            }
             if !u.dragging && !u.gliding && (u.onDock || u.windowPile != nil) && waterLevel >= u.y {
                 u.onDock = false
                 u.windowPile = nil
@@ -302,41 +314,46 @@ extension DesktopWorld {
     }
 
     private func chooseWalkerAction(_ u: UmbrellaWalker) {
-        let roll = CGFloat.random(in: 0...1)
-        if roll < 0.28 {
-            // 转身正对镜头挥手打招呼（打破 2D 纸片感的关键立体互动！）
+        let mouse = localMouse
+        let ctx = CompanionDecisionContext(
+            isQuadruped: u.isQuadruped,
+            canTwirl: !u.isQuadruped,
+            isAurora: Cfg.ambientTheme.isAurora,
+            mouseDistance: hypot(mouse.x - u.x, mouse.y - (u.y + 30)),
+            chaseCandidate: findChaseTarget(for: u),
+            greetReady: u.greetCooldown <= 0
+        )
+        let intent = u.mind.chooseIntent(context: ctx)
+        switch intent {
+        case .wave:
             let dur = rnd(1.4, 2.3)
             u.behavior = .waveAtYou(remaining: dur, duration: dur)
             if CGFloat.random(in: 0...1) < 0.65 {
-                spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["👋", "✨", "💛"])
+                let syms = Cfg.ambientTheme.isAurora ? ["✨", "⭐", "🌙"] : ["👋", "✨", "💛"]
+                spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: syms)
             }
-        } else if roll < 0.50 {
-            // 蓄力压扁 → 切到闭眼大笑腾空跳（.jump）！
+        case .hop:
             u.behavior = .crouchHop(elapsed: 0, crouchDur: 0.15, launched: false)
-        } else if roll < 0.68 && u.isQuadruped {
-            u.behavior = .dashBurst(remaining: rnd(0.65, 1.15))
-        } else if roll < 0.68 {
-            // 3D 旋转展示台自旋（旋转中途切正面 .wave 姿态，甩出细碎水珠！）
+        case .twirl:
             let dur = rnd(0.65, 0.85)
             u.behavior = .happyTwirl(remaining: dur, duration: dur)
-            for _ in 0..<5 {
-                spawnBounceDrop(
-                    at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 50),
-                    vel: CGVector(dx: rnd(-75, 75), dy: rnd(38, 92)))
+            if Cfg.ambientTheme.isRain {
+                for _ in 0..<5 {
+                    spawnBounceDrop(
+                        at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 50),
+                        vel: CGVector(dx: rnd(-75, 75), dy: rnd(38, 92)))
+                }
             }
-        } else if roll < 0.73, u.greetCooldown <= 0, let targetID = findChaseTarget(for: u) {
-            // 发现附近的小伙伴，欢快追过去找 TA 玩！
+        case .chase(let targetID):
             u.behavior = .chaseBuddy(targetID: targetID, remaining: rnd(1.8, 3.0))
             u.squash = 0.14
             spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🎵", "✨"])
-        } else if roll < 0.92 {
-            // 停下回头张望雨景
-            let dur = rnd(1.0, 1.8)
+        case .rest:
+            let dur = rnd(1.0, 2.0) * (0.85 + 0.55 * u.mind.personality.laziness)
             let peek: CGFloat = Bool.random() ? -u.dir : u.dir
             u.behavior = .idleLook(remaining: dur, peekDir: peek)
-        } else {
-            // 欢快小冲刺
-            u.behavior = .dashBurst(remaining: rnd(0.8, 1.4))
+        case .dash:
+            u.behavior = .dashBurst(remaining: rnd(0.75, 1.35))
             u.squash = 0.14
         }
     }
@@ -620,6 +637,7 @@ extension DesktopWorld {
     private func findChaseTarget(for u: UmbrellaWalker) -> UUID? {
         for other in umbrellaWalkers where other !== u {
             if !other.gliding && !other.dragging && !other.root.isHidden && other.greetCooldown <= 0 &&
+               !u.mind.memory.recentlyInteracted(with: other.id) &&
                abs(other.y - u.y) < 18 && abs(other.x - u.x) > 145 && abs(other.x - u.x) < 300 {
                 return other.id
             }

@@ -4,7 +4,7 @@ import SpriteKit
 @MainActor class CompanionInstance: Identifiable {
     let id = UUID()
     let species: CompanionSpecies
-    // 后续的 mind 与身份同生命周期，挂在实例上，跨屏不随阵容或节点重建。
+    let mind: CompanionMind
 
     let root: SKNode
     let body: SKNode
@@ -23,6 +23,7 @@ import SpriteKit
 
     init(species: CompanionSpecies, root: SKNode, body: SKNode, x: CGFloat, y: CGFloat, dir: CGFloat) {
         self.species = species
+        self.mind = CompanionMind(species: species)
         self.root = root
         self.body = body
         self.x = x

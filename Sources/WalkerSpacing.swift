@@ -56,6 +56,8 @@ import Foundation
         if headOn && left.greetCooldown <= 0 && right.greetCooldown <= 0 {
             left.greetCooldown = rnd(12, 20)
             right.greetCooldown = rnd(12, 20)
+            left.mind.notePeerGreeting(with: right.id)
+            right.mind.notePeerGreeting(with: left.id)
             greet(CGPoint(x: neighbor.x, y: neighbor.y + 68))
         }
     }
