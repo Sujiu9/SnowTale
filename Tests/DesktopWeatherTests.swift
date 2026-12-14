@@ -242,6 +242,200 @@ struct DesktopWeatherTests {
         print("PASS: disabled companions resume on their chosen display")
     }
 
+    static func checkAuroraWorld() {
+        let prevTheme = Cfg.ambientTheme
+        let prevRate = Cfg.auroraMeteorRate
+        let prevBuddies = Cfg.auroraBuddies
+        let prevPalette = Cfg.auroraPalette
+        defer {
+            Cfg.ambientTheme = prevTheme
+            Cfg.auroraMeteorRate = prevRate
+            Cfg.auroraBuddies = prevBuddies
+            Cfg.auroraPalette = prevPalette
+        }
+        Cfg.ambientTheme = .aurora
+        Cfg.auroraMeteorRate = 0
+        Cfg.auroraBuddies = true
+        Cfg.auroraPalette = 4 // 循环演化配色
+
+        let world = DesktopWorld(size: CGSize(width: 960, height: 600))
+        let host = SKView(frame: CGRect(origin: .zero, size: world.size))
+        host.presentScene(world)
+        guard let aurora = world.auroraLayer else {
+            check(false, "aurora layer not installed")
+            return
+        }
+        check(!aurora.stars.isEmpty, "aurora starfield empty")
+        check(aurora.root.parent === world.world, "aurora root not attached to world")
+        let phase = AuroraWeather.lunarPhase()
+        check(phase >= 0 && phase < 1, "invalid lunar phase: \(phase)")
+        let cA = AuroraWeather.paletteColors(index: 4, time: 0.0)
+        let cB = AuroraWeather.paletteColors(index: 4, time: 20.0)
+        check(cA.0 != cB.0, "cycling aurora palette did not evolve")
+
+        // 自动流星关闭时，手动召唤流星雨依然生效
+        world.shower()
+        check(!aurora.activeMeteors.isEmpty, "manual meteor shower did not spawn meteors")
+        for _ in 0..<20 {
+            world.t += 1.0 / 30
+            aurora.step(in: world, dt: 1.0 / 30)
+        }
+        // 像素级渲染验收：验证极光 GLSL 着色器正常编译且绝不出现整屏白块，保留桌面透明区！
+        if let rendered = host.texture(from: world) {
+            let cg = rendered.cgImage()
+            let rep = NSBitmapImageRep(cgImage: cg)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: "/tmp/SnowTaleAuroraQA.png"))
+            }
+            // 下半屏中央应保持几乎完全透明，绝不能被白色矩形遮挡
+            let bottomCenter = rep.colorAt(x: rep.pixelsWide / 2, y: Int(Double(rep.pixelsHigh) * 0.78))
+            check((bottomCenter?.alphaComponent ?? 1) < 0.08,
+                  "aurora curtain leaked opaque pixels into lower desktop: alpha=\(bottomCenter?.alphaComponent ?? 1)")
+            // 上半屏不应出现纯白不透明退化块（shader 编译失败退化为白矩形时会触发）
+            var whiteOpaqueCount = 0
+            var glowingColorCount = 0
+            for sy in stride(from: 20, to: rep.pixelsHigh / 2, by: 16) {
+                for sx in stride(from: 40, to: rep.pixelsWide - 40, by: 24) {
+                    guard let c = rep.colorAt(x: sx, y: sy)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.alphaComponent > 0.92 && c.redComponent > 0.95 && c.greenComponent > 0.95 && c.blueComponent > 0.95 {
+                        whiteOpaqueCount += 1
+                    }
+                    if c.alphaComponent > 0.06 && (c.greenComponent > c.redComponent + 0.08 || c.blueComponent > c.redComponent + 0.08) {
+                        glowingColorCount += 1
+                    }
+                }
+            }
+            check(whiteOpaqueCount == 0, "aurora shader fallback white rectangle detected (\(whiteOpaqueCount) pixels)")
+            check(glowingColorCount > 10, "aurora shader produced no colored glow (\(glowingColorCount) pixels)")
+        }
+        check(world.umbrellaWalkers.count == Cfg.rainUmbrellaCount, "aurora companions count mismatch")
+        Cfg.auroraBuddies = false
+        world.syncUmbrellaWalkersCount()
+        check(world.umbrellaWalkers.isEmpty, "disabling aurora buddies did not hide walkers")
+
+        host.presentScene(nil)
+        check(aurora.root.parent == nil && aurora.activeMeteors.isEmpty, "aurora did not clean up on detach")
+    }
+
+    static func checkCompanionMind() {
+        // 1. 性格差异：高活跃柯基倾向奔跑/社交，高慵懒布偶猫倾向休息
+        let corgi = CompanionMind(species: .rain(.corgi))
+        let ragdoll = CompanionMind(species: .rain(.ragdoll))
+        let ctx = CompanionDecisionContext(
+            isQuadruped: true, canTwirl: false, isAurora: false,
+            mouseDistance: 400, chaseCandidate: nil, greetReady: true
+        )
+        check(corgi.score(.dash, context: ctx) > ragdoll.score(.dash, context: ctx),
+              "corgi should prefer dash more than ragdoll")
+        check(ragdoll.score(.rest, context: ctx) > corgi.score(.rest, context: ctx),
+              "ragdoll should prefer rest more than corgi")
+
+        // 2. 短期记忆抑制连续重复动作与刚互动过的同伴
+        let first = corgi.chooseIntent(context: ctx, jitter: { _ in 0 })
+        let second = corgi.chooseIntent(context: ctx, jitter: { _ in 0 })
+        check(first != second, "short-term memory should discourage repeating \(first) immediately")
+        let peer = UUID()
+        corgi.notePeerGreeting(with: peer)
+        check(corgi.memory.recentlyInteracted(with: peer), "peer greeting not memorized")
+        let chaseCtx = CompanionDecisionContext(
+            isQuadruped: true, canTwirl: false, isAurora: false,
+            mouseDistance: 400, chaseCandidate: peer, greetReady: true
+        )
+        check(corgi.score(.chase(peer), context: chaseCtx) < 0, "recently greeted peer should be skipped")
+
+        // 3. 决策节拍与帧率解耦（30 FPS 与 60 FPS 跑同样 6 秒应产出相同决策次数）
+        let mind30 = CompanionMind(species: .rain(.minuet))
+        let mind60 = CompanionMind(species: .rain(.minuet))
+        for _ in 0..<(6 * 30) { mind30.step(dt: 1.0 / 30.0, resting: false, activeBurst: false) }
+        for _ in 0..<(6 * 60) { mind60.step(dt: 1.0 / 60.0, resting: false, activeBurst: false) }
+        check(abs(mind30.decisionTickCount - mind60.decisionTickCount) <= 1 && mind30.decisionTickCount >= 17,
+              "decision tick rate varied across FPS: 30fps=\(mind30.decisionTickCount), 60fps=\(mind60.decisionTickCount)")
+
+        // 4. 跨屏迁移保留 mind 实例与记忆
+        let a = DesktopWorld(size: CGSize(width: 800, height: 500))
+        let b = DesktopWorld(size: CGSize(width: 800, height: 500))
+        let pet = UmbrellaWalker(style: RainSpecies.minuet.rawValue, x: 120, y: 12)
+        pet.mind.notePeerGreeting(with: peer)
+        let originalMind = pet.mind
+        a.addCompanion(pet)
+        a.transferCompanion(pet, to: b)
+        check(pet.mind === originalMind && pet.mind.memory.recentlyInteracted(with: peer),
+              "companion mind or memory lost on cross-display transfer")
+    }
+
+    static func checkCustomCompanionsAndImport() {
+        let prevPack = Cfg.rainBuddyPack
+        let prevCustom = Cfg.customCompanionIDs
+        let prevCount = Cfg.rainUmbrellaCount
+        let prevTheme = Cfg.ambientTheme
+        defer {
+            Cfg.rainBuddyPack = prevPack
+            Cfg.customCompanionIDs = prevCustom
+            Cfg.rainUmbrellaCount = prevCount
+            Cfg.ambientTheme = prevTheme
+            LocalCompanionStore.shared.reload()
+        }
+
+        let fm = FileManager.default
+        let tmpRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("SnowTaleCustomTest_\(UUID().uuidString)", isDirectory: true)
+        let validDir = tmpRoot.appendingPathComponent("mochi", isDirectory: true)
+        let brokenDir = tmpRoot.appendingPathComponent("broken", isDirectory: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+        try? fm.createDirectory(at: validDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: brokenDir, withIntermediateDirectories: true)
+
+        // 合法本地桌宠（manifest.json + 1x1 PNG）
+        let manifest = """
+        {
+          "id": "mochi",
+          "name": "麻薯猫",
+          "quadruped": true,
+          "gait": "skip",
+          "personality": { "energy": 0.9, "curiosity": 0.85, "sociability": 0.7, "laziness": 0.15 },
+          "frames": { "walkA": "run.png", "jump": "jump.png" }
+        }
+        """
+        try? manifest.data(using: .utf8)?.write(to: validDir.appendingPathComponent("manifest.json"))
+        let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { r in
+            NSColor.systemOrange.setFill(); r.fill(); return true
+        }
+        if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: validDir.appendingPathComponent("run.png"))
+            try? png.write(to: validDir.appendingPathComponent("jump.png"))
+        }
+        // 畸形 manifest 必须被安全跳过，绝不崩溃
+        try? "{ invalid json".data(using: .utf8)?.write(to: brokenDir.appendingPathComponent("manifest.json"))
+
+        let loaded = LocalCompanionStore.shared.reload(from: tmpRoot)
+        check(loaded == 1, "expected 1 valid custom companion, got \(loaded)")
+        guard let desc = LocalCompanionStore.shared.descriptor(for: "mochi") else {
+            check(false, "missing loaded custom companion mochi")
+            return
+        }
+        check(desc.name == "麻薯猫" && desc.gait == .skip && desc.personality.energy > 0.85,
+              "custom companion metadata mismatch")
+
+        // 自选阵容支持内置 + 导入桌宠混选，且极夜场景自动挂载星光挂饰
+        Cfg.ambientTheme = .aurora
+        Cfg.rainBuddyPack = 3
+        Cfg.customCompanionIDs = ["minuet", "custom:mochi"]
+        Cfg.rainUmbrellaCount = 2
+        let sel = CompanionRoster.rainSelection
+        check(sel == [.rain(.minuet), .custom("mochi")], "custom roster mismatch: \(sel)")
+
+        let world = DesktopWorld(size: CGSize(width: 800, height: 500))
+        world.syncCompanions(sel, enabled: true)
+        check(world.umbrellaWalkers.count == 2, "custom companions did not spawn")
+        let customWalker = world.umbrellaWalkers.first { $0.species == .custom("mochi") }
+        check(customWalker != nil && customWalker?.mind.personality.energy ?? 0 > 0.85,
+              "custom walker missing custom personality")
+        check(customWalker?.auroraAccessory != nil && customWalker?.auroraAccessory?.isHidden == false,
+              "aurora star accessory not attached")
+        customWalker?.applyThemeAccessory(.rain)
+        check(customWalker?.auroraAccessory?.isHidden == true, "aurora accessory should hide in rain")
+    }
+
     static func main() {
         _ = NSApplication.shared
         var reads = 0
@@ -253,17 +447,24 @@ struct DesktopWeatherTests {
         _ = cache.windows(now: 10.011)
         _ = cache.windows(now: 11)
         check(reads == 3, "space change or interval did not refresh snapshot")
-        for theme in [AmbientTheme.winter, .rain] {
+        for theme in AmbientTheme.allCases {
             Cfg.ambientTheme = theme
             let world = DesktopWorld(size: CGSize(width: 640, height: 400))
             let host = SKView(frame: CGRect(origin: .zero, size: world.size))
             host.presentScene(world)
-            check((world.rainFlood != nil) == theme.isRain, "inactive rain layer allocated")
-            check(world.activeWeather?.theme == theme, "wrong weather layer")
+            check((world.rainFlood != nil) == theme.isRain, "inactive rain layer allocated for \(theme)")
+            check((world.auroraLayer != nil) == theme.isAurora, "aurora layer mismatch for \(theme)")
+            check(world.activeWeather?.theme == theme, "wrong weather layer for \(theme)")
+            if theme.isAurora {
+                check(world.flakes.isEmpty, "aurora world should not spawn rain/snow particles")
+            }
             host.presentScene(nil)
             check(world.activeWeather == nil && world.rainFlood == nil, "weather survived detachment")
         }
-        print("PASS: shared window snapshots, weather setup and teardown")
+        checkAuroraWorld()
+        checkCompanionMind()
+        checkCustomCompanionsAndImport()
+        print("PASS: shared window snapshots, weather setup, aurora, mind, custom companions and teardown")
         Cfg.ambientTheme = .rain
         Cfg.rainBuddySfxEnabled = false
         Cfg.rainIdleFloodEnabled = false
