@@ -33,6 +33,9 @@ fi
 if [ -f "assets/screensaver_bg.jpg" ]; then
     cp -f "assets/screensaver_bg.jpg" "$APP/Contents/Resources/screensaver_bg.jpg"
 fi
+if [ -f "assets/sky_lantern.png" ]; then
+    cp -f "assets/sky_lantern.png" "$APP/Contents/Resources/sky_lantern.png"
+fi
 if [ -f "LICENSE" ]; then
     cp -f "LICENSE" "$APP/Contents/Resources/LICENSE"
 fi

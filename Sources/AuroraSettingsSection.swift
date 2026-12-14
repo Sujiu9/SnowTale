@@ -18,11 +18,11 @@ import Cocoa
                   value: { Cfg.auroraBrightness }) { Cfg.auroraBrightness = $0 }
         addSlider(to: light, meta: theme.sizeMeta, symbol: "arrow.up.and.down",
                   range: Cfg.auroraHeightRange, value: { Cfg.auroraHeight }) { Cfg.auroraHeight = $0 }
-        addSlider(to: light, meta: ("流动速度", "舒缓", "快速"), symbol: "waveform",
+        addSlider(to: light, meta: ("飞舞速度", "舒缓", "轻快"), symbol: "wind",
                   range: Cfg.auroraSpeedRange, multiplier: true, value: { Cfg.auroraSpeed }) { Cfg.auroraSpeed = $0 }
         addDisplayRow(light)
 
-        let sky = makeCard(in: right, title: "✨ 星河与伙伴")
+        let sky = makeCard(in: right, title: "🏮 星灯与伙伴")
         addSlider(to: sky, meta: theme.depthMeta, symbol: "sparkles",
                   value: { Cfg.auroraStars }) { Cfg.auroraStars = $0 }
         addSlider(to: sky, meta: ("流星频率", "关闭", "频繁"), symbol: "star.fill",
@@ -33,17 +33,17 @@ import Cocoa
             if wasOff && v > 0.01 { app?.nudgeAuroraMeteors() }
         }
         addRow(to: sky, views: [
-            toggle("月亮", symbol: "moon.fill", value: { Cfg.auroraMoon }) { Cfg.auroraMoon.toggle() },
-            toggle("星鲸", symbol: "water.waves", value: { Cfg.auroraWhale }) { [weak app] in
+            toggle("弯月", symbol: "moon.fill", value: { Cfg.auroraMoon }) { Cfg.auroraMoon.toggle() },
+            toggle("孔明灯", symbol: "flame.fill", value: { Cfg.auroraWhale }) { [weak app] in
                 Cfg.auroraWhale.toggle()
                 if Cfg.auroraWhale { app?.summonAuroraWhale() }
             },
         ])
         addRow(to: sky, views: [
             toggle("鼠标星尘", symbol: "cursorarrow", value: { Cfg.auroraTrails }) { Cfg.auroraTrails.toggle() },
-            toggle("空闲效果", symbol: "clock.fill", value: { Cfg.auroraIdle }) { Cfg.auroraIdle.toggle() },
+            toggle("窗口停落", symbol: "macwindow", value: { Cfg.auroraIdle }) { Cfg.auroraIdle.toggle() },
         ])
-        let buddies = toggle("极夜伙伴", symbol: "pawprint.fill", value: { Cfg.auroraBuddies }) { [weak app] in
+        let buddies = toggle("星夜伙伴", symbol: "pawprint.fill", value: { Cfg.auroraBuddies }) { [weak app] in
             Cfg.auroraBuddies.toggle()
             app?.distributeWalkers()
         }
@@ -96,13 +96,16 @@ import Cocoa
     }
 
     private func addPalette(to stack: NSStackView) {
-        let purple = PanelTheme.accentViolet
+        let gold = mint
+        let emerald = PanelTheme.accentMint
         let ice = PanelTheme.accentCyan
-        let rose = NSColor(calibratedRed: 1.0, green: 0.49, blue: 0.73, alpha: 1)
+        let sakura = NSColor(calibratedRed: 1.0, green: 0.58, blue: 0.78, alpha: 1)
         let presets: [(String, [NSColor])] = [
-            ("翡翠", [mint, PanelTheme.accentMint, ice]), ("紫", [purple, .systemIndigo, rose]),
-            ("冰蓝", [ice, .systemBlue, .white]), ("玫瑰", [rose, .systemPink, purple]),
-            ("循环", [mint, purple, ice, rose]),
+            ("暖金", [gold, NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.24, alpha: 1), .white]),
+            ("翠萤", [emerald, NSColor(calibratedRed: 0.22, green: 0.92, blue: 0.78, alpha: 1), gold]),
+            ("冰蓝", [ice, .systemBlue, .white]),
+            ("樱粉", [sakura, .systemPink, PanelTheme.accentViolet]),
+            ("幻彩", [gold, emerald, ice, sakura]),
         ]
         for (index, preset) in presets.enumerated() {
             let pill = PresetPill(title: preset.0, dots: preset.1, activeColor: preset.1[0])
@@ -125,7 +128,7 @@ import Cocoa
         let (row, slider, badge) = makeSettingsSliderRow(
             title: meta.0, min: Double(range.lowerBound), max: Double(range.upperBound), value: Double(value()),
             leftHint: meta.1, rightHint: meta.2, symbol: symbol,
-            colors: [PanelTheme.accentViolet, PanelTheme.accentCyan, mint],
+            colors: [NSColor(calibratedRed: 1.0, green: 0.68, blue: 0.24, alpha: 1), mint, PanelTheme.accentMint],
             iconTint: NSColor(calibratedRed: 0.14, green: 0.24, blue: 0.46, alpha: 1)
         ) { [weak self] number in
             set(CGFloat(number))

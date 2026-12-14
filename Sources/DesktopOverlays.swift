@@ -5,9 +5,6 @@ import SpriteKit
     let window: OverlayWindow
     let view: OverlaySKView
     let scene: DesktopWorld
-    let backdropWindow: OverlayWindow?
-    let backdropView: OverlaySKView?
-    let backdropScene: SKScene?
     let displayID: NSNumber?
     let scale: CGFloat
 
@@ -39,63 +36,22 @@ import SpriteKit
         scene.displayBounds = CGRect(x: frame.minX, y: (NSScreen.screens.first?.frame.maxY ?? frame.maxY) - frame.maxY,
                                      width: frame.width, height: frame.height)
         scene.lastMouse = scene.localMouse
-
-        // 极夜星河：双层分离——极光、星河、月亮、星鲸独立渲染在桌面壁纸层（所有软件窗口与菜单栏之后），
-        // 彻底不干扰白底/深底应用与顶栏文字；小精灵、流星、鼠标星尘保留在前景互动层。
-        if Cfg.ambientTheme.isAurora {
-            let bw = OverlayWindow(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                                   backing: .buffered, defer: false)
-            bw.isReleasedWhenClosed = false
-            bw.hidesOnDeactivate = false
-            bw.becomesKeyOnlyIfNeeded = false
-            bw.isOpaque = false
-            bw.backgroundColor = .clear
-            bw.hasShadow = false
-            bw.ignoresMouseEvents = true
-            bw.sharingType = Cfg.allowScreenCapture ? .readOnly : .none
-            bw.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
-            bw.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-            let bv = OverlaySKView(frame: CGRect(origin: .zero, size: frame.size))
-            bv.allowsTransparency = true
-            bv.preferredFramesPerSecond = fps
-            bv.ignoresSiblingOrder = true
-            bw.contentView = bv
-            bw.setFrame(frame, display: false)
-            let bs = SKScene(size: frame.size)
-            bs.scaleMode = .resizeFill
-            bs.backgroundColor = .clear
-            bv.presentScene(bs)
-            backdropWindow = bw
-            backdropView = bv
-            backdropScene = bs
-            scene.backdropRoot = bs
-        } else {
-            backdropWindow = nil
-            backdropView = nil
-            backdropScene = nil
-        }
     }
 
     func setPreferredFPS(_ fps: Int) {
         view.preferredFramesPerSecond = fps
-        backdropView?.preferredFramesPerSecond = fps
     }
 
     func setSharingType(_ type: NSWindow.SharingType) {
         window.sharingType = type
-        backdropWindow?.sharingType = type
     }
 
     func syncFrame() {
         window.setFrame(scene.desktopFrame, display: true)
-        backdropWindow?.setFrame(scene.desktopFrame, display: true)
     }
 
     func setActive(_ active: Bool) {
         if active {
-            if let bw = backdropWindow, !bw.isVisible { bw.orderFrontRegardless() }
-            backdropView?.isPaused = false
-            backdropScene?.isPaused = false
             if !window.isVisible { window.orderFrontRegardless() }
             view.isPaused = false
             scene.isPaused = false
@@ -104,9 +60,6 @@ import SpriteKit
             scene.isPaused = true
             view.isPaused = true
             window.orderOut(nil)
-            backdropScene?.isPaused = true
-            backdropView?.isPaused = true
-            backdropWindow?.orderOut(nil)
         }
     }
 
@@ -122,10 +75,6 @@ import SpriteKit
         window.orderOut(nil)
         view.presentScene(nil)
         window.close()
-        backdropView?.isPaused = true
-        backdropWindow?.orderOut(nil)
-        backdropView?.presentScene(nil)
-        backdropWindow?.close()
     }
 }
 

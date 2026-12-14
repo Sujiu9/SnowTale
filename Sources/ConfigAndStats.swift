@@ -15,7 +15,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "冬日童话"
         case .rain: return "雨日童话"
-        case .aurora: return "极夜星河"
+        case .aurora: return "星夜流萤"
         }
     }
 
@@ -23,7 +23,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "冬日"
         case .rain: return "雨日"
-        case .aurora: return "极夜"
+        case .aurora: return "星夜"
         }
     }
 
@@ -31,7 +31,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "❄️"
         case .rain: return "🌧️"
-        case .aurora: return "🌌"
+        case .aurora: return "✨"
         }
     }
 
@@ -39,7 +39,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "正在飘雪"
         case .rain: return "窗外细雨"
-        case .aurora: return "极光流动中"
+        case .aurora: return "流萤飞舞中"
         }
     }
 
@@ -47,7 +47,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "snowflake"
         case .rain: return "cloud.rain.fill"
-        case .aurora: return "moon.stars.fill"
+        case .aurora: return "sparkles"
         }
     }
 
@@ -55,7 +55,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "🎄 SnowTale"
         case .rain: return "🌧️ SnowTale · 雨日"
-        case .aurora: return "🌌 SnowTale · 极夜星河"
+        case .aurora: return "✨ SnowTale · 星夜流萤"
         }
     }
 
@@ -63,7 +63,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return NSColor(calibratedRed: 0.42, green: 0.84, blue: 1.00, alpha: 1.0)
         case .rain: return NSColor(calibratedRed: 0.34, green: 0.78, blue: 0.98, alpha: 1.0)
-        case .aurora: return NSColor(calibratedRed: 0.38, green: 0.97, blue: 0.82, alpha: 1.0)
+        case .aurora: return NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.38, alpha: 1.0)
         }
     }
 
@@ -126,7 +126,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return "🌨️ 天气微调"
         case .rain: return "🌧️ 雨幕微调"
-        case .aurora: return "🌌 极光与配色"
+        case .aurora: return "✨ 流萤与配色"
         }
     }
 
@@ -134,7 +134,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return ("下雪强度", "微雪", "暴雪")
         case .rain: return ("雨滴密度", "稀疏", "密集")
-        case .aurora: return ("极光亮度", "暗", "亮")
+        case .aurora: return ("流萤数量", "零星", "成群")
         }
     }
 
@@ -142,7 +142,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return ["微雪", "小雪", "中雪", "大雪", "暴雪"]
         case .rain: return ["稀疏", "轻柔", "适中", "密集", "倾盆"]
-        case .aurora: return ["微光", "柔和", "适中", "明亮", "璀璨"]
+        case .aurora: return ["微光", "零星", "轻舞", "繁密", "漫天"]
         }
     }
 
@@ -150,7 +150,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return ("雪花大小", "细雪", "鹅毛")
         case .rain: return ("雨丝粗细", "微丝", "急雨")
-        case .aurora: return ("光幕高度", "低", "高")
+        case .aurora: return ("飘浮范围", "低空", "全屏")
         }
     }
 
@@ -158,7 +158,7 @@ enum AmbientTheme: Int, CaseIterable {
         switch self {
         case .winter: return ("积雪厚度", "薄霜", "深雪")
         case .rain: return ("水花弹跳", "柔润", "激溅")
-        case .aurora: return ("星星密度", "稀疏", "密集")
+        case .aurora: return ("星屑密度", "稀疏", "密集")
         }
     }
 

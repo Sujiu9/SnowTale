@@ -5,7 +5,6 @@ import SpriteKit
 
 final class DesktopWorld: SKScene {
     private(set) var activeWeather: (any WeatherLayer)?
-    weak var backdropRoot: SKNode?
     var auroraLayer: AuroraWeather? { activeWeather as? AuroraWeather }
 
     func shower() {
@@ -312,8 +311,8 @@ final class DesktopWorld: SKScene {
     /// Thin atmospheric band along the top edge only: gives the garland and theme a backdrop
     /// while leaving the working area of the desktop untouched.
     func layoutNightSky() {
-        // 极夜星河启用桌面壁纸层时，前景层绝不叠加任何暗色遮罩，避免影响菜单栏与软件窗口配色
-        if Cfg.ambientTheme.isAurora && backdropRoot != nil {
+        // 星夜流萤主打离散前景流萤、星屑与孔明灯，不盖暗色顶带，白底与深底软件均通透自然
+        if Cfg.ambientTheme.isAurora {
             nightSky.isHidden = true
             return
         }
