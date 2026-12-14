@@ -45,9 +45,11 @@ import SpriteKit
     private let uPhase = SKUniform(name: "u_phase", float: 0)
     private let uBrightness = SKUniform(name: "u_brightness", float: 0.7)
     private let uQuality = SKUniform(name: "u_quality", float: 1.0)
-    private let uC1 = SKUniform(name: "u_c1", vectorFloat3: vector_float3(0.18, 0.96, 0.66))
-    private let uC2 = SKUniform(name: "u_c2", vectorFloat3: vector_float3(0.24, 0.72, 0.98))
-    private let uC3 = SKUniform(name: "u_c3", vectorFloat3: vector_float3(0.58, 0.34, 0.96))
+    private let uAspect = SKUniform(name: "u_aspect", float: 1.6)
+    private let uStars = SKUniform(name: "u_stars", float: 0.65)
+    private let uC1 = SKUniform(name: "u_c1", vectorFloat3: vector_float3(0.14, 0.96, 0.56))
+    private let uC2 = SKUniform(name: "u_c2", vectorFloat3: vector_float3(0.18, 0.72, 0.98))
+    private let uC3 = SKUniform(name: "u_c3", vectorFloat3: vector_float3(0.62, 0.24, 0.96))
 
     private let starLayer = SKNode()
     private let constellationNode = SKShapeNode()
@@ -155,11 +157,13 @@ import SpriteKit
         let effBright = min(1.0, Cfg.auroraBrightness + idleBoost * 0.22)
         uBrightness.floatValue = Float(effBright)
         uQuality.floatValue = lowPower ? 0.5 : 1.0
+        uAspect.floatValue = Float(size.width / max(1.0, size.height))
+        uStars.floatValue = Float(min(1.0, Cfg.auroraStars + idleBoost * 0.25))
         let pal = Self.paletteColors(index: Cfg.auroraPalette, time: auroraTime)
         uC1.vectorFloat3Value = pal.0
         uC2.vectorFloat3Value = pal.1
         uC3.vectorFloat3Value = pal.2
-        curtainNode.isHidden = effBright <= 0.01
+        curtainNode.isHidden = effBright <= 0.01 && Cfg.auroraStars <= 0.01
 
         // 3. 闪烁星空 + 鼠标悬停淡现星座连线
         let starDensity = min(1.0, Cfg.auroraStars + idleBoost * 0.25)
@@ -230,104 +234,158 @@ import SpriteKit
 
     private func setupCurtain(in world: DesktopWorld) {
         guard curtainShader == nil else { return }
-        // Pure ASCII GLSL ES 1.00: Crisp pleated-silk Arctic aurora curtains streaming into the top sky.
+        // Pure ASCII GLSL ES 1.00:
+        // True 3D volumetric ray-plane Aurora Borealis (domain-warped triangle ridge noise across
+        // 36 perspective-projected atmospheric altitude layers, inspired by Nimitz's physical model)
+        // paired with a subtle inclined Milky Way star-dust veil.
         let src = """
-        float hash11(float p) {
-            p = fract(p * 0.1031);
-            p *= p + 33.33;
-            p *= p + p;
-            return fract(p);
+        mat2 rot2(float a) {
+            float c = cos(a);
+            float s = sin(a);
+            return mat2(c, s, -s, c);
         }
-        float noise1(float x) {
-            float i = floor(x);
-            float f = fract(x);
-            float u = f * f * (3.0 - 2.0 * f);
-            return mix(hash11(i), hash11(i + 1.0), u);
+        float hash21(vec2 p) {
+            p = fract(p * vec2(234.34, 435.345));
+            p += dot(p, p + 34.23);
+            return fract(p.x * p.y);
         }
-        float fbm1(float x) {
+        float noise2(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+        float fbm2(vec2 p) {
             float v = 0.0;
             float a = 0.5;
             for (int k = 0; k < 4; k++) {
-                v += a * noise1(x);
-                x = x * 2.07 + 17.13;
+                v += a * noise2(p);
+                p = p * 2.03 + vec2(11.7, 5.3);
                 a *= 0.5;
             }
             return v;
         }
-        vec4 evalCurtain(vec2 uv, float t, float baseY, float amp, float freq, float phase, float tilt, float rayScale, vec3 col1, vec3 col2, vec3 col3) {
-            float x = uv.x;
-            float y = uv.y;
-            // Subtle magnetic zenith perspective: vertical rays converge slightly toward top center
-            float s = (x - 0.5) * (1.0 - (1.0 - y) * 0.16) + 0.5;
-            float drift = t * 0.16 + phase;
-
-            // Organic sweeping S-ribbon fold (non-uniform height across sky, like real wind-blown drapery)
-            float wave = sin(s * freq + drift) * amp
-                       + sin(s * (freq * 1.93) - drift * 0.72 + phase * 1.7) * (amp * 0.45)
-                       + (fbm1(s * 3.2 + drift * 0.5 + phase) - 0.5) * (amp * 0.85);
-            // Gentle graceful arch higher toward the edges so it frames the upper sky naturally
-            float arch = 0.07 * (s - 0.46) * (s - 0.46) * 4.0;
-            float ribbonY = baseY + wave + arch;
-            float dy = y - ribbonY;
-
-            // Purely vertical geomagnetic ray coordinate (slight zenith slant only)
-            float rayX = s + dy * tilt;
-            float fold = fbm1(rayX * (3.6 * rayScale) + drift * 0.65 + phase * 2.1);
-            float pillar = noise1(rayX * (15.5 * rayScale) - drift * 0.9 + phase * 4.3);
-            float fine = noise1(rayX * (39.0 * rayScale) + drift * 1.35 + phase * 7.1);
-
-            // High-contrast vertical pleated shafts: crisp glowing light strands separated by translucent gaps
-            float pillarSharp = pow(clamp(pillar, 0.0, 1.0), 1.85);
-            float fineSharp = pow(clamp(fine, 0.0, 1.0), 2.35);
-            float rayMask = clamp(0.10 + 0.42 * fold + 0.88 * pillarSharp + 0.56 * fineSharp, 0.0, 1.85);
-
-            // Brighter pillars stream tall and luminous into the upper sky; dim gaps stay short
-            float rayReach = 1.15 + 2.45 * (1.0 - clamp(pillarSharp * 0.62 + fineSharp * 0.22 + fold * 0.16, 0.0, 1.0));
-            float vertUp = exp(-max(dy, 0.0) * rayReach);
-            float vertDown = exp(min(dy, 0.0) * 18.0);
-            float envelope = dy >= 0.0 ? vertUp : vertDown;
-
-            // Delicate luminous lower fold edge where particles hit lowest altitude
-            float lowerFold = exp(-dy * dy * 240.0) * (0.38 + 0.92 * pillarSharp) * smoothstep(0.16, 0.74, fold);
-
-            // Natural horizontal breathing pockets so ribbons swell & fade organically across the sky
-            float pocket = smoothstep(0.16, 0.80, fbm1(s * 2.2 - t * 0.09 + phase * 3.1));
-            float density = (envelope * rayMask * 0.82 + lowerFold * 0.64) * (0.26 + 0.74 * pocket);
-
-            // Physical altitude spectrum: luminous emerald rim -> translucent aqua mid -> dreamy violet upper crown
-            float hGrad = clamp(dy * 1.95, 0.0, 1.0);
-            vec3 col = mix(col1, col2, smoothstep(0.05, 0.46, hGrad));
-            col = mix(col, col3, smoothstep(0.36, 0.92, hGrad));
-            // Subtle bright mint-white shimmer along intense curtain folds
-            col += vec3(0.22, 0.34, 0.28) * lowerFold * 0.40;
-            return vec4(col * density, density);
+        float tri(float x) {
+            return clamp(abs(fract(x) - 0.5), 0.01, 0.49);
+        }
+        vec2 tri2(vec2 p) {
+            return vec2(tri(p.x) + tri(p.y), tri(p.y + tri(p.x)));
+        }
+        float triNoise2d(vec2 p, float spd, float t) {
+            float z = 1.8;
+            float z2 = 2.5;
+            float rz = 0.0;
+            mat2 m2 = mat2(0.95534, 0.29552, -0.29552, 0.95534);
+            p = m2 * p;
+            vec2 bp = p;
+            mat2 rSpd = rot2(t * spd);
+            for (int i = 0; i < 5; i++) {
+                vec2 dg = tri2(bp * 1.85) * 0.75;
+                dg = rSpd * dg;
+                p -= dg / z2;
+                bp *= 1.3;
+                z2 *= 0.45;
+                z *= 0.42;
+                p *= 1.21 + (rz - 1.0) * 0.02;
+                rz += tri(p.x + tri(p.y)) * z;
+                p = -(m2 * p);
+            }
+            return clamp(1.0 / pow(max(rz * 29.0, 0.001), 1.3), 0.0, 0.55);
         }
         void main() {
             vec2 uv = v_tex_coord;
-            float t = u_phase * 0.55;
+            float t = u_phase * 0.52;
 
-            // 3 distinct layered aurora curtains anchored high in the upper sky (natural S-waves, never clipped flat)
-            vec4 c1 = evalCurtain(uv, t,        0.50, 0.11, 4.4, 0.5,  0.10, 1.00, u_c1, u_c2, u_c3);
-            vec4 c2 = evalCurtain(uv, t * 0.82, 0.61, 0.12, 3.6, 2.8, -0.08, 1.30, u_c1, u_c2, u_c3);
-            vec4 c3 = vec4(0.0);
-            if (u_quality >= 0.7) {
-                c3 = evalCurtain(uv, t * 0.64, 0.70, 0.10, 5.2, 5.2,  0.06, 1.65, u_c1, u_c2, u_c3);
+            // Distortion-free 3D camera ray looking upward into the Arctic night sky vault
+            vec2 p = vec2((uv.x - 0.5) * u_aspect, mix(0.11, 0.58, uv.y));
+            vec3 ro = vec3(0.0, 0.0, -6.7);
+            vec3 rd = normalize(vec3(p.x, p.y, 1.32));
+            // Subtle camera yaw & roll so the aurora arcs sweep diagonally with natural 3D depth
+            rd.xz = rot2(-0.24 + sin(t * 0.025) * 0.08) * rd.xz;
+            rd.xy = rot2(0.04) * rd.xy;
+
+            // 1. Volumetric 3D ray-plane aurora accumulation (36 stacked thermosphere slices)
+            vec3 aurCol = vec3(0.0);
+            float aurDens = 0.0;
+            vec4 avgCol = vec4(0.0);
+            float jit = hash21(gl_FragCoord.xy) * 0.006;
+
+            for (int i = 0; i < 36; i++) {
+                if (u_quality < 0.7 && i >= 22) { break; }
+                float fi = float(i);
+                float of = jit * smoothstep(0.0, 14.0, fi);
+                float pt = (0.82 + pow(fi, 1.42) * 0.0022) / (rd.y * 2.0 + 0.42);
+                pt -= of;
+                vec3 bpos = ro + pt * rd;
+                vec2 sampleP = bpos.zx + vec2(t * 0.045, -t * 0.028);
+                float rawRzt = triNoise2d(sampleP, 0.055, t);
+                // Threshold out diffuse noise floor so empty sky is true 0.0 (eliminates box edges & haze)
+                float rzt = smoothstep(0.095, 0.50, rawRzt) * 0.68;
+
+                // Physical altitude emission spectrum:
+                // lowest altitude = electric emerald/c1 -> mid = ice-aqua/c2 -> upper tips = vivid violet/c3
+                float alt = fi / 35.0;
+                vec3 cMid = mix(u_c1, u_c2, smoothstep(0.08, 0.44, alt));
+                vec3 cAlt = mix(cMid, u_c3, smoothstep(0.28, 0.84, alt));
+                // Luminous white-mint plasma core along the sharpest lower fold crests
+                vec3 cSlice = cAlt + vec3(0.16, 0.24, 0.18) * smoothstep(0.36, 0.64, rzt) * (1.0 - alt * 0.85);
+
+                vec4 col2 = vec4(cSlice * rzt, rzt);
+                avgCol = mix(avgCol, col2, 0.5);
+                float weight = exp2(-fi * 0.060 - 2.10) * smoothstep(0.0, 4.0, fi);
+                aurCol += avgCol.rgb * weight;
+                aurDens += avgCol.a * weight;
             }
 
-            vec3 col = c1.rgb * 0.64 + c2.rgb * 0.48 + c3.rgb * 0.34;
-            float dens = c1.a * 0.54 + c2.a * 0.40 + c3.a * 0.28;
+            // Natural horizon & altitude shaping + rich HDR roll-off
+            float horizonMask = clamp(rd.y * 12.0 + 0.15, 0.0, 1.0);
+            aurCol *= horizonMask * 2.75;
+            aurDens *= horizonMask * 2.15;
+            aurCol = aurCol / (vec3(1.0) + aurCol * 0.36);
 
-            // Smooth atmospheric fade at bottom and screen sides; top edge streams seamlessly off top
-            float bottomFade = smoothstep(0.0, 0.28, uv.y);
-            float sideFade = smoothstep(0.0, 0.07, uv.x) * smoothstep(1.0, 0.93, uv.x);
-            float mask = bottomFade * sideFade * u_brightness;
+            // 2. Subtle tilted Milky Way galactic dust & dual-scale pinpoint starfield
+            vec2 mwUV = rot2(0.36) * vec2((uv.x - 0.50) * u_aspect, (uv.y - 0.68) * 0.68);
+            float mwBand = exp(-mwUV.y * mwUV.y * 8.0);
+            float mwCloud = fbm2(mwUV * 4.0 + vec2(3.1, 1.7));
+            float mwRift = smoothstep(0.36, 0.72, fbm2(mwUV * 7.6 + vec2(9.4, 2.6)));
+            float mwGlow = mwBand * smoothstep(0.32, 0.78, mwCloud) * (1.0 - 0.58 * mwRift) * u_stars;
+            vec3 mwCol = mix(vec3(0.24, 0.36, 0.72), vec3(0.72, 0.82, 1.00), mwCloud) * mwGlow * 0.22;
 
-            float alpha = clamp(dens * mask, 0.0, 0.78);
-            vec3 finalCol = col * mask;
-            gl_FragColor = vec4(finalCol, alpha);
+            // Fine pinpoint astrophotography micro-stars (dense along Milky Way, crisp across sky)
+            vec2 sGrid1 = uv * vec2(260.0 * u_aspect, 125.0);
+            vec2 sCell1 = floor(sGrid1);
+            vec2 sF1 = fract(sGrid1) - 0.5;
+            float sh1 = hash21(sCell1);
+            float vis1 = smoothstep(0.978, 0.998, sh1) * (0.30 + 0.70 * mwBand) * u_stars;
+            float core1 = exp(-dot(sF1, sF1) * 44.0);
+            float tw1 = 0.62 + 0.38 * sin(t * (1.4 + sh1 * 3.8) + sh1 * 47.0);
+            vec3 star1 = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.94, 0.82), fract(sh1 * 31.7)) * vis1 * core1 * tw1 * 1.15;
+
+            // Medium crisp stars
+            vec2 sGrid2 = uv * vec2(120.0 * u_aspect, 58.0);
+            vec2 sCell2 = floor(sGrid2);
+            vec2 sF2 = fract(sGrid2) - 0.5;
+            float sh2 = hash21(sCell2 + vec2(71.3, 19.7));
+            float vis2 = smoothstep(0.988, 0.9995, sh2) * u_stars;
+            float core2 = exp(-dot(sF2, sF2) * 34.0);
+            float tw2 = 0.72 + 0.28 * sin(t * (1.1 + sh2 * 2.6) + sh2 * 63.0);
+            vec3 star2 = mix(vec3(0.84, 0.93, 1.0), vec3(1.0, 0.92, 0.76), fract(sh2 * 19.3)) * vis2 * core2 * tw2 * 1.35;
+
+            // Ultra-soft nonlinear fade at bottom & sides so curtains float seamlessly in open night sky
+            float bottomFade = pow(smoothstep(0.0, 0.50, uv.y), 1.45);
+            float sideFade = smoothstep(0.0, 0.12, uv.x) * smoothstep(1.0, 0.88, uv.x);
+            float edgeMask = bottomFade * sideFade;
+
+            vec3 finalCol = (aurCol * u_brightness + mwCol + star1 + star2) * edgeMask;
+            float finalAlpha = clamp((aurDens * u_brightness + mwGlow * 0.14 + (vis1 * core1 + vis2 * core2) * 0.65) * edgeMask, 0.0, 0.88);
+            gl_FragColor = vec4(finalCol, finalAlpha);
         }
         """
-        let shader = SKShader(source: src, uniforms: [uPhase, uBrightness, uQuality, uC1, uC2, uC3])
+        let shader = SKShader(source: src, uniforms: [uPhase, uBrightness, uQuality, uAspect, uStars, uC1, uC2, uC3])
         curtainShader = shader
         curtainNode.texture = Self.makeUnitTexture()
         curtainNode.color = .clear
@@ -338,10 +396,10 @@ import SpriteKit
     }
 
     private func layoutCurtain(size: CGSize) {
-        // 默认 0.40 贴紧屏幕顶部约 28%（亮幕主体在顶部 ~14% 天际，不压挡下方窗口文字）；拉高滑块或空闲可舒展
+        // 默认 0.40 覆盖顶部约 32%（经平滑淡出，主极光在顶部 ~22% 立体舒展，下方工作区完全通透）
         let raw = min(1.0, max(0.1, Cfg.auroraHeight + idleBoost * 0.28))
-        let frac = min(0.72, 0.09 + raw * 0.46)
-        let h = max(130, size.height * frac)
+        let frac = min(0.78, 0.14 + raw * 0.46)
+        let h = max(160, size.height * frac)
         curtainNode.size = CGSize(width: size.width, height: h)
         curtainNode.position = CGPoint(x: size.width * 0.5, y: size.height)
     }
@@ -382,14 +440,14 @@ import SpriteKit
             NSColor(calibratedRed: 1.0, green: 0.94, blue: 0.76, alpha: 1),
             NSColor(calibratedRed: 0.86, green: 0.80, blue: 1.0, alpha: 1),
         ]
-        let total = 76
+        let total = 88
         for i in 0..<total {
             let x = rnd(18, max(20, size.width - 18))
-            // 上方 72% 区域更密集，保持工作区下方通透
-            let yBias = 1.0 - pow(CGFloat.random(in: 0...1), 1.65) * 0.74
+            // 上方高空星域更密集（真实星空景深），保持下方工作区清澈
+            let yBias = 1.0 - pow(CGFloat.random(in: 0...1), 2.15) * 0.58
             let y = size.height * yBias
-            let bright = (i % 5 == 0)
-            let s: CGFloat = bright ? rnd(6.5, 10.5) : rnd(3.2, 5.8)
+            let bright = (i % 7 == 0)
+            let s: CGFloat = bright ? rnd(5.2, 7.6) : rnd(2.2, 4.0)
             let node = SKSpriteNode(texture: tex, size: CGSize(width: s, height: s))
             node.position = CGPoint(x: x, y: y)
             node.color = tints[i % tints.count]
@@ -507,8 +565,8 @@ import SpriteKit
         let dur: CGFloat = kind == .fireball ? rnd(0.85, 1.15) : rnd(0.55, 0.88)
 
         let m = Meteor(pos: CGPoint(x: startX, y: startY), vel: vel, duration: dur, isGold: kind == .wishing)
-        let tailLen: CGFloat = kind == .fireball ? 135 : (kind == .wishing ? 115 : 82)
-        let tailH: CGFloat = kind == .fireball ? 8.5 : 5.5
+        let tailLen: CGFloat = kind == .fireball ? 155 : (kind == .wishing ? 130 : 96)
+        let tailH: CGFloat = kind == .fireball ? 4.2 : 2.6
         let tail = SKSpriteNode(texture: tex, size: CGSize(width: tailLen, height: tailH))
         tail.anchorPoint = CGPoint(x: 1.0, y: 0.5)
         tail.blendMode = .add
@@ -674,18 +732,19 @@ import SpriteKit
         let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let c = CGPoint(x: s * 0.5, y: s * 0.5)
+            // 真实天文针尖星点（紧致高光核 + 极柔和外晕，避免粗糙大十字贴纸感）
             if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
                 CGColor(red: 1, green: 1, blue: 1, alpha: 1.0),
-                CGColor(red: 0.82, green: 0.94, blue: 1.0, alpha: 0.45),
-                CGColor(red: 0.82, green: 0.94, blue: 1.0, alpha: 0.0),
-            ] as CFArray, locations: [0, 0.35, 1]) {
-                ctx.drawRadialGradient(g, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.48, options: [])
+                CGColor(red: 0.90, green: 0.96, blue: 1.0, alpha: 0.60),
+                CGColor(red: 0.76, green: 0.90, blue: 1.0, alpha: 0.14),
+                CGColor(red: 0.76, green: 0.90, blue: 1.0, alpha: 0.0),
+            ] as CFArray, locations: [0, 0.18, 0.48, 1]) {
+                ctx.drawRadialGradient(g, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.46, options: [])
             }
-            // 十字微星芒
-            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.68))
-            ctx.setLineWidth(1.1)
-            ctx.move(to: CGPoint(x: c.x - 7, y: c.y)); ctx.addLine(to: CGPoint(x: c.x + 7, y: c.y))
-            ctx.move(to: CGPoint(x: c.x, y: c.y - 7)); ctx.addLine(to: CGPoint(x: c.x, y: c.y + 7))
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.28))
+            ctx.setLineWidth(0.65)
+            ctx.move(to: CGPoint(x: c.x - 5.5, y: c.y)); ctx.addLine(to: CGPoint(x: c.x + 5.5, y: c.y))
+            ctx.move(to: CGPoint(x: c.x, y: c.y - 5.5)); ctx.addLine(to: CGPoint(x: c.x, y: c.y + 5.5))
             ctx.strokePath()
             return true
         }
@@ -730,12 +789,12 @@ import SpriteKit
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let cs = CGColorSpaceCreateDeviceRGB()
             let c = CGPoint(x: s * 0.5, y: s * 0.5)
-            // 1. 柔和外月晕（从圆心 startRadius=0 平滑散开，彻底消除中心黑斑）
+            // 1. 柔和外月晕（极细腻摄影级月晕，柔和自然不显边框）
             if let halo = CGGradient(colorsSpace: cs, colors: [
-                CGColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 0.28),
-                CGColor(red: 0.74, green: 0.89, blue: 1.0, alpha: 0.10),
+                CGColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 0.18),
+                CGColor(red: 0.74, green: 0.89, blue: 1.0, alpha: 0.05),
                 CGColor(red: 0.62, green: 0.84, blue: 1.0, alpha: 0.0),
-            ] as CFArray, locations: [0, 0.48, 1]) {
+            ] as CFArray, locations: [0, 0.45, 1]) {
                 ctx.drawRadialGradient(halo, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.48, options: [.drawsBeforeStartLocation])
             }
             // 2. 独立透明图层绘制弯月/满月：destinationOut 仅作用于月盘本身，绝不侵蚀外月晕
