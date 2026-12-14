@@ -434,6 +434,12 @@ struct DesktopWeatherTests {
         for _ in 0..<10 { aurora.step(in: world, dt: 0.2) }
         check(aurora.idleBoost == 0, "idle toggle OFF did not keep idleBoost at 0")
 
+        // 10. 极夜世界 × 桌面伙伴联动：召唤流星雨后小精灵必须产生抬头许愿/雀跃联动反应
+        let beforeReactions = aurora.companionReactionCountForTest
+        world.shower()
+        check(aurora.companionReactionCountForTest > beforeReactions,
+              "companions did not react to Aurora meteor shower")
+
         check(world.umbrellaWalkers.count == Cfg.rainUmbrellaCount, "aurora companions count mismatch")
         Cfg.auroraBuddies = false
         world.syncUmbrellaWalkersCount()

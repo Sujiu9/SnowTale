@@ -222,8 +222,8 @@ extension DesktopWorld {
         }
     }
 
-    func spawnBuddyEmote(at pt: CGPoint, symbols: [String]) {
-        guard !Cfg.saveBattery else { return }
+    func spawnBuddyEmote(at pt: CGPoint, symbols: [String], allowInLowPower: Bool = false) {
+        guard allowInLowPower || !Cfg.saveBattery else { return }
         let lbl = SKLabelNode(text: symbols.randomElement() ?? "✨")
         lbl.fontSize = 13
         lbl.position = pt

@@ -40,6 +40,7 @@ import SpriteKit
     }
 
     let root = SKNode()
+    private let milkyWayNode = SKSpriteNode()
     private let curtainNode = SKSpriteNode()
     private var curtainShader: SKShader?
     private let uPhase = SKUniform(name: "u_phase", float: 0)
@@ -64,6 +65,9 @@ import SpriteKit
     private(set) var activeMeteors: [Meteor] = []
     private(set) var dustMotes: [Stardust] = []
     private var dustPool: [SKSpriteNode] = []
+    private var companionReactCooldown: [UUID: CGFloat] = [:]
+    private(set) var companionReactionCountForTest = 0
+    private var milkyWayBakedSize = CGSize.zero
     var curtainHeightForTest: CGFloat { curtainNode.size.height }
     var curtainHiddenForTest: Bool { curtainNode.isHidden }
     var moonHiddenForTest: Bool { moonNode.isHidden }
@@ -97,6 +101,10 @@ import SpriteKit
         starTex = Self.makeStarTexture()
         meteorTex = Self.makeMeteorTexture()
 
+        milkyWayNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+        milkyWayNode.zPosition = 0.05
+        milkyWayNode.blendMode = .add
+
         setupCurtain(in: world)
         starLayer.zPosition = 0.2
         constellationNode.zPosition = 0.35
@@ -118,6 +126,7 @@ import SpriteKit
         meteorLayer.zPosition = 1.4
         dustLayer.zPosition = 1.6
 
+        if milkyWayNode.parent == nil { root.addChild(milkyWayNode) }
         if curtainNode.parent == nil { root.addChild(curtainNode) }
         if starLayer.parent == nil { root.addChild(starLayer) }
         if constellationNode.parent == nil { root.addChild(constellationNode) }
@@ -133,6 +142,7 @@ import SpriteKit
     func resize(in world: DesktopWorld) {
         let size = world.size
         guard size.width > 10, size.height > 10 else { return }
+        layoutMilkyWay(size: size)
         layoutCurtain(size: size)
         rebuildStars(size: size)
         moonNode.position = CGPoint(x: size.width - max(84, size.width * 0.09),
@@ -173,8 +183,12 @@ import SpriteKit
         uC3.vectorFloat3Value = pal.2
         curtainNode.isHidden = effBright <= 0.01 && Cfg.auroraStars <= 0.01
 
-        // 3. 闪烁星空 + 鼠标悬停淡现星座连线
+        // 3. 天文摄影级星河层 + 闪烁星空 + 鼠标悬停极细星图连线
         let starDensity = min(1.0, Cfg.auroraStars + idleBoost * 0.25)
+        milkyWayNode.isHidden = starDensity <= 0.01
+        if !milkyWayNode.isHidden {
+            milkyWayNode.alpha = (0.18 + 0.72 * starDensity) * (0.94 + 0.06 * sin(world.t * 0.35))
+        }
         let starStride = lowPower ? 2 : 1
         for (i, s) in stars.enumerated() {
             if starDensity <= 0.005 || (starStride == 2 && i % 2 == 1) || s.threshold >= starDensity {
@@ -206,9 +220,10 @@ import SpriteKit
         // 7. 鼠标星尘轨迹
         stepMouseTrails(dt: dt, mouse: world.localMouse, lowPower: lowPower)
 
-        // 8. 极夜桌面伙伴（复用统一伙伴运动与跨屏拖拽）
+        // 8. 极夜桌面伙伴（复用统一运动 + 极夜世界深度联动：流星许愿 / 仰望星鲸 / 追接星尘 / 极光挂饰共鸣）
         if Cfg.auroraBuddies && !world.hiddenForFullscreen {
             world.stepUmbrellaWalkers(dt, waterLevel: 0)
+            stepCompanionReactions(in: world, dt: dt, palette: pal)
         }
     }
 
@@ -216,6 +231,7 @@ import SpriteKit
         clearDynamicEffects()
         stars.removeAll()
         starLayer.removeAllChildren()
+        companionReactCooldown.removeAll()
         root.removeFromParent()
     }
 
@@ -229,7 +245,7 @@ import SpriteKit
         if Cfg.auroraMeteorRate > 0.01 { meteorCooldown = min(meteorCooldown, 1.0) }
     }
 
-    /// 召唤一场璀璨流星雨（即使关闭自动流星也立即可触发）
+    /// 召唤一场璀璨流星雨（即使关闭自动流星也立即可触发，并引发地面小精灵全员抬头许愿雀跃）
     func triggerShower(in world: DesktopWorld) {
         world.boostFocusVisibility(seconds: 5.5)
         let burst = Cfg.saveBattery ? 6 : 11
@@ -237,6 +253,141 @@ import SpriteKit
         showerGap = 0
         spawnMeteor(size: world.size, kind: .fireball)
         spawnMeteor(size: world.size, kind: .standard)
+        reactCompanionsToShower(in: world)
+    }
+
+    // MARK: - 极夜星河 × 桌面伙伴联动
+
+    private func reactCompanionsToShower(in world: DesktopWorld) {
+        guard Cfg.auroraBuddies, !world.hiddenForFullscreen else { return }
+        let skyFocusX = activeMeteors.first?.pos.x ?? world.size.width * 0.55
+        for u in world.umbrellaWalkers where !u.dragging && !u.gliding && !u.root.isHidden {
+            u.dir = skyFocusX >= u.x ? 1 : -1
+            if u.hopY < 4 && u.hopVy <= 0 {
+                u.hopVy = rnd(120, 165)
+                u.squash = 0.20
+            }
+            u.behavior = .waveAtYou(remaining: rnd(1.8, 2.8), duration: 2.4)
+            u.behaviorCooldown = rnd(2.2, 3.6)
+            companionReactCooldown[u.id] = 4.5
+            companionReactionCountForTest += 1
+            world.spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66),
+                                  symbols: ["🌠", "✨", "⭐", "💫"], allowInLowPower: true)
+            for _ in 0..<4 {
+                spawnDust(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + rnd(34, 56)),
+                          vel: CGVector(dx: rnd(-24, 24), dy: rnd(26, 62)),
+                          color: NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.45, alpha: 1),
+                          size: rnd(3.2, 5.4), life: rnd(0.55, 0.95))
+            }
+        }
+    }
+
+    private func stepCompanionReactions(in world: DesktopWorld, dt: CGFloat,
+                                        palette: (vector_float3, vector_float3, vector_float3)) {
+        let walkers = world.umbrellaWalkers
+        guard !walkers.isEmpty else { return }
+        // 冷却递减
+        for (id, cd) in companionReactCooldown {
+            let next = cd - dt
+            if next <= 0 { companionReactCooldown.removeValue(forKey: id) }
+            else { companionReactCooldown[id] = next }
+        }
+
+        // 1. 极光色同步脉动挂饰（让伙伴与当前极光配色产生实时视觉共鸣）
+        let charmTint = NSColor(calibratedRed: CGFloat(palette.0.x),
+                                green: CGFloat(palette.0.y),
+                                blue: CGFloat(palette.0.z), alpha: 1.0)
+        let pulse = 0.86 + 0.14 * sin(world.t * 2.6)
+        for u in walkers {
+            if let charm = u.auroraAccessory {
+                charm.color = charmTint
+                charm.colorBlendFactor = 0.55
+                charm.alpha = pulse
+            }
+        }
+
+        // 2. 追逐鼠标星尘：当星尘落到伙伴附近时，好奇的小精灵会冲过去扑接并溅出星花！
+        if Cfg.auroraTrails && !dustMotes.isEmpty {
+            for u in walkers where !u.dragging && !u.gliding && !u.root.isHidden {
+                guard (companionReactCooldown[u.id] ?? 0) <= 0 else { continue }
+                var nearestIdx: Int?
+                var nearestDist: CGFloat = 190
+                for (idx, mote) in dustMotes.enumerated() {
+                    let p = mote.node.position
+                    guard p.y <= u.y + 150 else { continue }
+                    let d = hypot(p.x - u.x, p.y - (u.y + 32))
+                    if d < nearestDist {
+                        nearestDist = d
+                        nearestIdx = idx
+                    }
+                }
+                guard let idx = nearestIdx else { continue }
+                let target = dustMotes[idx].node.position
+                u.dir = target.x >= u.x ? 1 : -1
+                if nearestDist < 58 {
+                    // 扑接成功：起跳 + 迸发 5 颗星光 + 开心表情
+                    if u.hopY < 4 && u.hopVy <= 0 {
+                        u.hopVy = rnd(115, 148)
+                        u.squash = 0.18
+                    }
+                    companionReactCooldown[u.id] = rnd(2.2, 3.6)
+                    companionReactionCountForTest += 1
+                    world.spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 64),
+                                          symbols: ["✨", "⭐", "💛"], allowInLowPower: true)
+                    for k in 0..<5 {
+                        let ang = CGFloat(k) * (.pi * 2 / 5) + rnd(-0.2, 0.2)
+                        spawnDust(at: CGPoint(x: u.x, y: u.y + 42),
+                                  vel: CGVector(dx: cos(ang) * rnd(32, 62), dy: sin(ang) * rnd(24, 58) + 18),
+                                  color: charmTint, size: rnd(3.2, 5.2), life: rnd(0.42, 0.72))
+                    }
+                } else if case .walk = u.behavior {
+                    u.behavior = .dashBurst(remaining: 0.75)
+                    u.behaviorCooldown = 1.6
+                    companionReactCooldown[u.id] = 1.4
+                    companionReactionCountForTest += 1
+                }
+            }
+        }
+
+        // 3. 仰望星鲸：星鲸从头顶游过时，正下方的伙伴停下转头仰望并冒出惊叹星泡
+        if whaleActive && !whaleRoot.isHidden {
+            for u in walkers where !u.dragging && !u.gliding && !u.root.isHidden {
+                guard (companionReactCooldown[u.id] ?? 0) <= 0 else { continue }
+                if abs(u.x - whaleX) < 175 {
+                    u.dir = whaleX >= u.x ? 1 : -1
+                    u.behavior = .waveAtYou(remaining: 2.1, duration: 2.1)
+                    u.behaviorCooldown = rnd(3.0, 4.5)
+                    companionReactCooldown[u.id] = rnd(7.5, 12.0)
+                    companionReactionCountForTest += 1
+                    world.spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66),
+                                          symbols: ["🐋", "✨", "💙"], allowInLowPower: true)
+                    spawnDust(at: CGPoint(x: u.x, y: u.y + 48),
+                              vel: CGVector(dx: rnd(-12, 12), dy: rnd(28, 52)),
+                              color: NSColor(calibratedRed: 0.45, green: 0.94, blue: 1.0, alpha: 1),
+                              size: 4.8, life: 0.95)
+                }
+            }
+        }
+
+        // 4. 偶发自然流星划落：最近的 1 位伙伴抬头仰望许愿
+        if let meteor = activeMeteors.first, meteor.age < 0.25 {
+            if let watcher = walkers
+                .filter({ !$0.dragging && !$0.gliding && !$0.root.isHidden && (companionReactCooldown[$0.id] ?? 0) <= 0 })
+                .min(by: { abs($0.x - meteor.pos.x) < abs($1.x - meteor.pos.x) }) {
+                watcher.dir = meteor.pos.x >= watcher.x ? 1 : -1
+                if watcher.hopY < 4 && watcher.hopVy <= 0 {
+                    watcher.hopVy = rnd(95, 130)
+                    watcher.squash = 0.15
+                }
+                watcher.behavior = .waveAtYou(remaining: 1.6, duration: 1.6)
+                watcher.behaviorCooldown = rnd(2.4, 3.8)
+                companionReactCooldown[watcher.id] = rnd(6.0, 10.0)
+                companionReactionCountForTest += 1
+                world.spawnBuddyEmote(at: CGPoint(x: watcher.x, y: watcher.y + 64),
+                                      symbols: meteor.isGold ? ["🌟", "💫", "✨"] : ["🌠", "✨"],
+                                      allowInLowPower: true)
+            }
+        }
     }
 
     // MARK: - 极光 GLSL 着色器
@@ -253,161 +404,112 @@ import SpriteKit
     private func setupCurtain(in world: DesktopWorld) {
         guard curtainShader == nil else { return }
         // Pure ASCII GLSL ES 1.00:
-        // True 3D volumetric ray-plane Aurora Borealis (domain-warped triangle ridge noise across
-        // 36 perspective-projected atmospheric altitude layers, inspired by Nimitz's physical model)
-        // paired with a subtle inclined Milky Way star-dust veil.
+        // Zero-grain analytical 3D-perspective multi-sheet silk Aurora Borealis curtains.
+        // Smooth, sharp vertical geomagnetic filaments + authentic lower nitrogen pink-emerald rim,
+        // zero raymarch banding and identical visual crispness in normal & low-power modes.
         let src = """
-        mat2 rot2(float a) {
-            float c = cos(a);
-            float s = sin(a);
-            return mat2(c, s, -s, c);
+        float hash11(float p) {
+            p = fract(p * 0.1031);
+            p *= p + 33.33;
+            p *= p + p;
+            return fract(p);
         }
-        float hash21(vec2 p) {
-            p = fract(p * vec2(234.34, 435.345));
-            p += dot(p, p + 34.23);
-            return fract(p.x * p.y);
+        float noise1(float x) {
+            float i = floor(x);
+            float f = fract(x);
+            float u = f * f * (3.0 - 2.0 * f);
+            return mix(hash11(i), hash11(i + 1.0), u);
         }
-        float noise2(vec2 p) {
-            vec2 i = floor(p);
-            vec2 f = fract(p);
-            vec2 u = f * f * (3.0 - 2.0 * f);
-            float a = hash21(i);
-            float b = hash21(i + vec2(1.0, 0.0));
-            float c = hash21(i + vec2(0.0, 1.0));
-            float d = hash21(i + vec2(1.0, 1.0));
-            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-        }
-        float fbm2(vec2 p) {
+        float fbm1(float x) {
             float v = 0.0;
             float a = 0.5;
             for (int k = 0; k < 4; k++) {
-                v += a * noise2(p);
-                p = p * 2.03 + vec2(11.7, 5.3);
+                v += a * noise1(x);
+                x = x * 2.06 + 13.71;
                 a *= 0.5;
             }
             return v;
         }
-        float tri(float x) {
-            return clamp(abs(fract(x) - 0.5), 0.01, 0.49);
-        }
-        vec2 tri2(vec2 p) {
-            return vec2(tri(p.x) + tri(p.y), tri(p.y + tri(p.x)));
-        }
-        float triNoise2d(vec2 p, float spd, float t) {
-            float z = 1.8;
-            float z2 = 2.5;
-            float rz = 0.0;
-            mat2 m2 = mat2(0.95534, 0.29552, -0.29552, 0.95534);
-            p = m2 * p;
-            vec2 bp = p;
-            mat2 rSpd = rot2(t * spd);
-            for (int i = 0; i < 5; i++) {
-                vec2 dg = tri2(bp * 1.85) * 0.75;
-                dg = rSpd * dg;
-                p -= dg / z2;
-                bp *= 1.3;
-                z2 *= 0.45;
-                z *= 0.42;
-                p *= 1.21 + (rz - 1.0) * 0.02;
-                rz += tri(p.x + tri(p.y)) * z;
-                p = -(m2 * p);
-            }
-            return clamp(1.0 / pow(max(rz * 29.0, 0.001), 1.3), 0.0, 0.55);
+        vec4 silkCurtain(vec2 uv, float aspect, float t, float baseY, float amp, float scaleX, float phase, float tilt, float depth, vec3 c1, vec3 c2, vec3 c3) {
+            // Perspective convergence toward magnetic zenith above the screen top
+            float sx = (uv.x - 0.5) * aspect * (0.78 + depth * 0.34);
+            float s = sx * (1.0 - (1.0 - uv.y) * (0.14 + depth * 0.06));
+            float drift = t * (0.22 - depth * 0.05) + phase;
+
+            // Domain-warped organic sweeping S-ribbon fold (drapes gracefully in 3D space)
+            float warp = (fbm1(s * (1.15 * scaleX) + drift * 0.45 + phase) - 0.5) * 0.35;
+            float sp = s + warp;
+            float curve = baseY
+                        + sin(sp * (2.1 * scaleX) + drift * 0.85) * amp
+                        + cos(sp * (3.8 * scaleX) - drift * 0.62 + phase * 1.4) * (amp * 0.44)
+                        + (fbm1(sp * (1.8 * scaleX) - drift * 0.35 + phase * 2.1) - 0.5) * (amp * 0.72);
+            // Gentle natural arch so the curtain hugs the upper sky gracefully
+            curve += 0.045 * sx * sx;
+            float dy = uv.y - curve;
+
+            // Purely vertical geomagnetic field-line filaments (zero horizontal scanlines or noise grain)
+            float rayCoord = sp + dy * tilt;
+            float fold = fbm1(rayCoord * (2.4 * scaleX) + drift * 0.52 + phase * 1.9);
+            float midRay = noise1(rayCoord * (11.5 * scaleX) - drift * 0.95 + phase * 3.7);
+            float fineRay = noise1(rayCoord * (29.0 * scaleX) + drift * 1.45 + phase * 6.3);
+            float shimmer = 0.72 + 0.28 * sin(rayCoord * (18.0 * scaleX) - drift * 2.6 + fold * 4.5);
+
+            float pMid = pow(clamp(midRay, 0.0, 1.0), 1.85);
+            float pFine = pow(clamp(fineRay, 0.0, 1.0), 2.45);
+            float rays = (0.06 + 0.42 * fold + 0.92 * pMid + 0.62 * pFine) * shimmer;
+
+            // Bright plasma strands soar high and feathery toward the top; dim gaps fade quickly
+            float reach = 1.05 + 2.65 * (1.0 - clamp(pMid * 0.60 + pFine * 0.25 + fold * 0.15, 0.0, 1.0));
+            float envUp = exp(-max(dy, 0.0) * reach);
+            float envDown = exp(min(dy, 0.0) * 26.0);
+            float env = dy >= 0.0 ? envUp : envDown;
+
+            // Razor-delicate luminous lower plasma hem (sharpest ionization boundary at ~100km altitude)
+            float hem = exp(-dy * dy * 420.0) * (0.28 + 0.98 * pMid) * smoothstep(0.18, 0.74, fold);
+
+            // Large-scale horizontal breathing pockets so ribbons organically open up starry dark sky
+            float pocket = smoothstep(0.24, 0.78, fbm1(s * 1.05 - t * 0.07 + phase * 2.9));
+            float density = (env * rays * 0.78 + hem * 0.72) * pocket * (1.0 - depth * 0.26);
+
+            // Physical altitude color ramp:
+            // subtle pink-magenta nitrogen fringe right at hottest lower edge -> electric emerald -> aqua -> deep violet crown
+            float hGrad = clamp(dy * 1.95, 0.0, 1.0);
+            vec3 col = mix(c1, c2, smoothstep(0.06, 0.44, hGrad));
+            col = mix(col, c3, smoothstep(0.32, 0.88, hGrad));
+            float lowerFringe = exp(-(dy + 0.014) * (dy + 0.014) * 900.0) * smoothstep(0.45, 0.88, pMid) * pocket;
+            col = mix(col, vec3(1.0, 0.28, 0.68), lowerFringe * 0.34);
+            col += vec3(0.18, 0.32, 0.24) * hem * 0.36;
+            return vec4(col * density, density);
         }
         void main() {
             vec2 uv = v_tex_coord;
-            float t = u_phase * 1.35;
+            float t = u_phase * 1.10;
+            float asp = max(1.0, u_aspect);
 
-            // Distortion-free 3D camera ray looking upward into the Arctic night sky vault
-            vec2 p = vec2((uv.x - 0.5) * u_aspect, mix(0.10, 0.54, uv.y));
-            vec3 ro = vec3(0.0, 0.0, -6.7);
-            vec3 rd = normalize(vec3(p.x, p.y, 1.32));
-            // Balanced yaw so sweeping 3D aurora curtains span gracefully across the sky
-            rd.xz = rot2(-0.10 + sin(t * 0.032) * 0.11) * rd.xz;
-            rd.xy = rot2(0.03) * rd.xy;
-
-            // 1. Volumetric 3D ray-plane aurora accumulation
-            // In low-power mode, keep full 0..35 altitude span with 20 wider steps (same visual height & colors!)
-            vec3 aurCol = vec3(0.0);
-            float aurDens = 0.0;
-            vec4 avgCol = vec4(0.0);
-            float jit = hash21(gl_FragCoord.xy);
-            float stepScale = u_quality < 0.7 ? 1.8 : 1.0;
-
-            for (int i = 0; i < 36; i++) {
-                // Sub-step dithering completely removes horizontal slice banding even in low-power 20-step mode
-                float fi = (float(i) + jit * 0.92) * stepScale;
-                if (fi > 35.8) { break; }
-                float of = jit * (0.007 * stepScale) * smoothstep(0.0, 14.0, fi);
-                float pt = (0.82 + pow(fi, 1.42) * 0.0022) / (rd.y * 2.0 + 0.42);
-                pt -= of;
-                vec3 bpos = ro + pt * rd;
-                vec2 sampleP = bpos.zx + vec2(t * 0.056, -t * 0.032);
-                float rawRzt = triNoise2d(sampleP, 0.088, t);
-                // Threshold out diffuse noise floor so empty sky is true 0.0 (zero box edges & zero grey haze)
-                float rzt = smoothstep(0.072, 0.48, rawRzt) * 0.72;
-
-                // Physical altitude emission spectrum:
-                // lowest altitude = electric emerald/c1 -> mid = ice-aqua/c2 -> upper tips = vivid violet/c3
-                float alt = clamp(fi / 35.0, 0.0, 1.0);
-                vec3 cMid = mix(u_c1, u_c2, smoothstep(0.08, 0.45, alt));
-                vec3 cAlt = mix(cMid, u_c3, smoothstep(0.28, 0.85, alt));
-                vec3 cSlice = cAlt + vec3(0.14, 0.22, 0.16) * smoothstep(0.38, 0.68, rzt) * (1.0 - alt * 0.85);
-
-                vec4 col2 = vec4(cSlice * rzt, rzt);
-                avgCol = mix(avgCol, col2, 0.5);
-                float weight = exp2(-fi * 0.058 - 2.02) * smoothstep(0.0, 3.8, fi) * stepScale;
-                aurCol += avgCol.rgb * weight;
-                aurDens += avgCol.a * weight;
+            // 4 overlapping translucent 3D silk curtains (3 in low-power: equally smooth, zero grain)
+            vec4 s0 = silkCurtain(uv, asp, t,        0.38, 0.12, 1.00, 0.4,  0.11, 0.00, u_c1, u_c2, u_c3);
+            vec4 s1 = silkCurtain(uv, asp, t * 0.88, 0.50, 0.13, 0.82, 2.6, -0.08, 0.33, u_c1, u_c2, u_c3);
+            vec4 s2 = silkCurtain(uv, asp, t * 0.74, 0.62, 0.11, 1.24, 4.9,  0.07, 0.66, u_c1, u_c2, u_c3);
+            vec4 s3 = vec4(0.0);
+            if (u_quality >= 0.7) {
+                s3 = silkCurtain(uv, asp, t * 0.60, 0.72, 0.09, 1.48, 7.1, -0.05, 0.95, u_c1, u_c2, u_c3);
             }
 
-            // Natural horizon & altitude shaping + perceptual brightness curve (vivid even at 30% slider)
-            float horizonMask = clamp(rd.y * 12.0 + 0.18, 0.0, 1.0);
+            vec3 aurCol = s0.rgb * 0.76 + s1.rgb * 0.58 + s2.rgb * 0.44 + s3.rgb * 0.32;
+            float aurDens = s0.a * 0.64 + s1.a * 0.48 + s2.a * 0.36 + s3.a * 0.26;
+
+            // Perceptual brightness gain + silky HDR roll-off
             float brightGain = pow(max(u_brightness, 0.0), 0.72);
-            aurCol *= horizonMask * 2.85 * brightGain;
-            aurDens *= horizonMask * 2.10 * brightGain;
-            aurCol = aurCol / (vec3(1.0) + aurCol * 0.34);
+            aurCol *= brightGain * 1.45;
+            aurCol = aurCol / (vec3(1.0) + aurCol * 0.38);
 
-            // 2. Square screen-pixel pinpoint micro-stars (gl_FragCoord.xy guarantees 100% circular stars at any strip height!)
-            vec2 px = gl_FragCoord.xy;
-            vec2 mwCoord = rot2(0.32) * vec2((uv.x - 0.50) * u_aspect, (uv.y - 0.66) * 0.65);
-            float mwBand = exp(-mwCoord.y * mwCoord.y * 7.5);
-            float mwCloud = fbm2(mwCoord * 4.2 + vec2(3.1, 1.7));
-            float mwRift = smoothstep(0.38, 0.74, fbm2(mwCoord * 7.6 + vec2(9.4, 2.6)));
-            float mwGlow = mwBand * smoothstep(0.38, 0.82, mwCloud) * (1.0 - 0.62 * mwRift) * u_stars;
-            vec3 mwCol = mix(vec3(0.16, 0.28, 0.68), vec3(0.46, 0.64, 0.96), mwCloud) * mwGlow * 0.12;
-
-            // Layer A: crisp tiny dust-band stars (14px square cells)
-            vec2 g1 = px / 14.0;
-            vec2 c1 = floor(g1);
-            vec2 f1 = fract(g1) - 0.5;
-            float sh1 = hash21(c1);
-            vec2 j1 = vec2(fract(sh1 * 17.3) - 0.5, fract(sh1 * 43.7) - 0.5) * 0.62;
-            float d1 = dot(f1 - j1, f1 - j1);
-            float vis1 = smoothstep(0.974, 0.998, sh1) * (0.28 + 0.72 * mwBand) * u_stars;
-            float core1 = exp(-d1 * 88.0);
-            float tw1 = 0.65 + 0.35 * sin(t * (1.4 + sh1 * 3.6) + sh1 * 47.0);
-            vec3 star1 = mix(vec3(0.78, 0.90, 1.0), vec3(1.0, 0.95, 0.84), fract(sh1 * 31.7)) * vis1 * core1 * tw1 * 1.15;
-
-            // Layer B: sparse brighter pinpoint stars (30px square cells)
-            vec2 g2 = px / 30.0;
-            vec2 c2 = floor(g2);
-            vec2 f2 = fract(g2) - 0.5;
-            float sh2 = hash21(c2 + vec2(71.3, 19.7));
-            vec2 j2 = vec2(fract(sh2 * 23.1) - 0.5, fract(sh2 * 59.3) - 0.5) * 0.60;
-            float d2 = dot(f2 - j2, f2 - j2);
-            float vis2 = smoothstep(0.985, 0.9995, sh2) * u_stars;
-            float core2 = exp(-d2 * 110.0);
-            float tw2 = 0.74 + 0.26 * sin(t * (1.1 + sh2 * 2.4) + sh2 * 63.0);
-            vec3 star2 = mix(vec3(0.84, 0.93, 1.0), vec3(1.0, 0.92, 0.76), fract(sh2 * 19.3)) * vis2 * core2 * tw2 * 1.30;
-
-            // Ultra-soft nonlinear fade at bottom & sides so curtains float seamlessly in open night sky
-            float bottomFade = pow(smoothstep(0.0, 0.42, uv.y), 1.35);
-            float sideFade = smoothstep(0.0, 0.10, uv.x) * smoothstep(1.0, 0.90, uv.x);
+            // Seamless atmospheric fade at bottom & screen sides; top edge streams freely into menu bar
+            float bottomFade = pow(smoothstep(0.0, 0.34, uv.y), 1.35);
+            float sideFade = smoothstep(0.0, 0.08, uv.x) * smoothstep(1.0, 0.92, uv.x);
             float edgeMask = bottomFade * sideFade;
 
-            vec3 finalCol = (aurCol + mwCol + star1 + star2) * edgeMask;
-            float finalAlpha = clamp((aurDens + mwGlow * 0.08 + (vis1 * core1 + vis2 * core2) * 0.65) * edgeMask, 0.0, 0.88);
+            vec3 finalCol = aurCol * edgeMask;
+            float finalAlpha = clamp(aurDens * brightGain * edgeMask, 0.0, 0.86);
             gl_FragColor = vec4(finalCol, finalAlpha);
         }
         """
@@ -417,8 +519,19 @@ import SpriteKit
         curtainNode.color = .clear
         curtainNode.shader = shader
         curtainNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
-        curtainNode.zPosition = 0.1
+        curtainNode.zPosition = 0.12
         curtainNode.blendMode = .add
+    }
+
+    private func layoutMilkyWay(size: CGSize) {
+        let bandH = max(210, size.height * 0.42)
+        let targetSize = CGSize(width: size.width, height: bandH)
+        milkyWayNode.size = targetSize
+        milkyWayNode.position = CGPoint(x: size.width * 0.5, y: size.height)
+        if abs(milkyWayBakedSize.width - targetSize.width) > 24 || abs(milkyWayBakedSize.height - targetSize.height) > 24 {
+            milkyWayBakedSize = targetSize
+            milkyWayNode.texture = Self.makeMilkyWayTexture(size: targetSize)
+        }
     }
 
     private func layoutCurtain(size: CGSize) {
@@ -755,6 +868,157 @@ import SpriteKit
         let mod = elapsed.truncatingRemainder(dividingBy: synodicMonth)
         let frac = (mod < 0 ? mod + synodicMonth : mod) / synodicMonth
         return CGFloat(frac)
+    }
+
+    /// 预烘焙天文摄影级「星河」高解析纹理：深邃靛蓝星云团 + 暖金银心核 + 暗尘埃裂隙 + 450 颗多星等自然色温针尖繁星（零帧率损耗、零网格拉伸）
+    private static func makeMilkyWayTexture(size: CGSize) -> SKTexture {
+        let w = max(640, min(1920, Int(size.width.rounded())))
+        let h = max(180, min(520, Int(size.height.rounded())))
+        let fw = CGFloat(w), fh = CGFloat(h)
+        // 确定性伪随机，保证缩放窗口时星河构图稳定且自然
+        var seed: UInt64 = 0x5EED_A020_7A1E
+        func nextRand() -> CGFloat {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return CGFloat((seed >> 33) & 0x7FFFFFFF) / CGFloat(0x7FFFFFFF)
+        }
+        func gauss() -> CGFloat {
+            let u1 = max(1e-4, nextRand())
+            let u2 = nextRand()
+            return sqrt(-2.0 * log(u1)) * cos(2.0 * .pi * u2)
+        }
+        // 优雅斜拱银河主脊（从左上向中右上弧形舒展，始终高悬在顶部天际）
+        func riverCenterY(_ nx: CGFloat) -> CGFloat {
+            let arch = 0.56 + 0.24 * sin((nx - 0.12) * .pi * 0.95) - 0.12 * nx
+            return fh * min(0.92, max(0.32, arch))
+        }
+
+        let img = NSImage(size: NSSize(width: fw, height: fh), flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cs = CGColorSpaceCreateDeviceRGB()
+
+            // 1. 银河星云主体（独立透明图层，便于后续叠加暗尘埃裂隙而不影响背景）
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            // 深蓝-紫罗兰星云云团
+            for i in 0..<26 {
+                let nx = CGFloat(i) / 25.0 + (nextRand() - 0.5) * 0.05
+                let cx = nx * fw
+                let cy = riverCenterY(nx) + gauss() * (fh * 0.08)
+                let rx = fh * (0.28 + nextRand() * 0.34)
+                let isWarmCore = abs(nx - 0.38) < 0.18
+                let c0 = isWarmCore
+                    ? CGColor(red: 1.00, green: 0.80, blue: 0.54, alpha: 0.095)
+                    : (i % 3 == 0
+                        ? CGColor(red: 0.52, green: 0.42, blue: 0.96, alpha: 0.085)
+                        : CGColor(red: 0.32, green: 0.58, blue: 1.00, alpha: 0.095))
+                let c1 = CGColor(red: 0.22, green: 0.36, blue: 0.82, alpha: 0.0)
+                if let g = CGGradient(colorsSpace: cs, colors: [c0, c1] as CFArray, locations: [0, 1]) {
+                    ctx.saveGState()
+                    ctx.translateBy(x: cx, y: cy)
+                    ctx.rotate(by: -0.22 + (nextRand() - 0.5) * 0.3)
+                    ctx.scaleBy(x: 1.65, y: 0.62)
+                    ctx.drawRadialGradient(g, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: rx, options: [])
+                    ctx.restoreGState()
+                }
+            }
+
+            // 暖金银心核辉光
+            let coreX = fw * 0.37, coreY = riverCenterY(0.37)
+            if let coreG = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 1.00, green: 0.86, blue: 0.66, alpha: 0.16),
+                CGColor(red: 0.72, green: 0.62, blue: 0.96, alpha: 0.06),
+                CGColor(red: 0.28, green: 0.42, blue: 0.88, alpha: 0.0),
+            ] as CFArray, locations: [0, 0.45, 1]) {
+                ctx.saveGState()
+                ctx.translateBy(x: coreX, y: coreY)
+                ctx.rotate(by: 0.16)
+                ctx.scaleBy(x: 1.9, y: 0.58)
+                ctx.drawRadialGradient(coreG, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: fh * 0.48, options: [])
+                ctx.restoreGState()
+            }
+
+            // 真实银河「大裂隙」（暗宇宙尘埃带，用柔化 destinationOut 刻出高反差星云层次）
+            ctx.setBlendMode(.destinationOut)
+            for i in 0..<18 {
+                let nx = 0.08 + CGFloat(i) / 17.0 * 0.84
+                let cx = nx * fw
+                let cy = riverCenterY(nx) + sin(nx * 9.0) * fh * 0.035 + gauss() * fh * 0.025
+                let r = fh * (0.10 + nextRand() * 0.12)
+                if let riftG = CGGradient(colorsSpace: cs, colors: [
+                    CGColor(red: 0, green: 0, blue: 0, alpha: 0.52),
+                    CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
+                ] as CFArray, locations: [0, 1]) {
+                    ctx.saveGState()
+                    ctx.translateBy(x: cx, y: cy)
+                    ctx.rotate(by: 0.18 + (nextRand() - 0.5) * 0.35)
+                    ctx.scaleBy(x: 2.1, y: 0.42)
+                    ctx.drawRadialGradient(riftG, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: r, options: [])
+                    ctx.restoreGState()
+                }
+            }
+            ctx.setBlendMode(.normal)
+            ctx.endTransparencyLayer()
+
+            // 2. 460 颗多星等自然黑体色温针尖繁星（沿银河主脊高密度聚集 + 全天空自然散布）
+            let starPalette: [(CGFloat, CGFloat, CGFloat)] = [
+                (0.76, 0.88, 1.00), // 蓝白 O/B 型星
+                (0.92, 0.96, 1.00), // 纯白 A 型星
+                (1.00, 0.97, 0.90), // 象牙 F 型星
+                (1.00, 0.89, 0.70), // 暖金 G/K 型星
+                (1.00, 0.78, 0.66), // 淡琥珀 M 型星
+            ]
+            for i in 0..<460 {
+                let inRiver = i < 330
+                let nx = nextRand()
+                let x = nx * fw
+                let y: CGFloat
+                if inRiver {
+                    y = riverCenterY(nx) + gauss() * (fh * 0.14)
+                } else {
+                    y = fh * (0.18 + pow(nextRand(), 0.72) * 0.80)
+                }
+                guard y > fh * 0.08 && y < fh * 0.99 else { continue }
+                let edgeAlpha = min(1.0, (y - fh * 0.08) / (fh * 0.24)) *
+                                min(1.0, min(x, fw - x) / (fw * 0.08))
+                let isHero = i % 34 == 0
+                let r: CGFloat = isHero ? (1.55 + nextRand() * 1.15) : (0.45 + pow(nextRand(), 2.2) * 1.15)
+                let col = starPalette[i % starPalette.count]
+                let alpha = (isHero ? 0.95 : (0.28 + nextRand() * 0.62)) * edgeAlpha
+
+                if isHero {
+                    // 亮星柔和 Airy 晕 + 极细四芒星辉
+                    if let g = CGGradient(colorsSpace: cs, colors: [
+                        CGColor(red: 1, green: 1, blue: 1, alpha: alpha),
+                        CGColor(red: col.0, green: col.1, blue: col.2, alpha: alpha * 0.32),
+                        CGColor(red: col.0, green: col.1, blue: col.2, alpha: 0.0),
+                    ] as CFArray, locations: [0, 0.32, 1]) {
+                        ctx.drawRadialGradient(g, startCenter: CGPoint(x: x, y: y), startRadius: 0,
+                                               endCenter: CGPoint(x: x, y: y), endRadius: r * 3.8, options: [])
+                    }
+                    ctx.setStrokeColor(CGColor(red: col.0, green: col.1, blue: col.2, alpha: alpha * 0.42))
+                    ctx.setLineWidth(0.55)
+                    let spike = r * 4.2
+                    ctx.move(to: CGPoint(x: x - spike, y: y)); ctx.addLine(to: CGPoint(x: x + spike, y: y))
+                    ctx.move(to: CGPoint(x: x, y: y - spike)); ctx.addLine(to: CGPoint(x: x, y: y + spike))
+                    ctx.strokePath()
+                } else {
+                    ctx.setFillColor(CGColor(red: col.0, green: col.1, blue: col.2, alpha: alpha))
+                    ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                }
+            }
+
+            // 3. 底部与左右柔化遮罩，彻底消除任何边缘截断
+            ctx.setBlendMode(.destinationIn)
+            if let vMask = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 1, green: 1, blue: 1, alpha: 0.0),
+                CGColor(red: 1, green: 1, blue: 1, alpha: 0.65),
+                CGColor(red: 1, green: 1, blue: 1, alpha: 1.0),
+            ] as CFArray, locations: [0.0, 0.36, 0.72]) {
+                ctx.drawLinearGradient(vMask, start: .zero, end: CGPoint(x: 0, y: fh), options: [.drawsAfterEndLocation])
+            }
+            return true
+        }
+        return SKTexture(image: img)
     }
 
     private static func makeStarTexture() -> SKTexture {
