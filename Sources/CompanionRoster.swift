@@ -3,7 +3,7 @@ import SpriteKit
 /// 每屏一个阵容。成员只在变更时分类，逐帧绘制和雨滴碰撞直接用类型化列表。
 @MainActor final class CompanionRoster {
     private(set) var members: [CompanionInstance] = []
-    private(set) var winter: [SnowScene.SnowBuddy] = []
+    private(set) var winter: [DesktopWorld.SnowBuddy] = []
     private(set) var rain: [UmbrellaWalker] = []
     // 关闭伙伴时只暂存手动摆放过的实例，不参与动画、碰撞和鼠标命中。
     fileprivate var parked: [CompanionInstance] = []
@@ -23,7 +23,7 @@ import SpriteKit
     }
 
     /// 先从总配额扣掉已有实例，再把缺额按顺序分给人数最少的屏幕。同种缩编时优先保留手动摆放的实例。
-    static func distribute(_ desired: [CompanionSpecies], across scenes: [SnowScene],
+    static func distribute(_ desired: [CompanionSpecies], across scenes: [DesktopWorld],
                            enabled: Bool = true, animated: Bool = false, initial: Bool = false) {
         guard !scenes.isEmpty else { return }
         var remaining = desired.reduce(into: [CompanionSpecies: Int]()) { $0[$1, default: 0] += 1 }
@@ -51,14 +51,14 @@ import SpriteKit
     fileprivate func insert(_ pet: CompanionInstance) {
         precondition(!members.contains { $0 === pet })
         members.append(pet)
-        if let buddy = pet as? SnowScene.SnowBuddy { winter.append(buddy) }
+        if let buddy = pet as? DesktopWorld.SnowBuddy { winter.append(buddy) }
         if let walker = pet as? UmbrellaWalker { rain.append(walker) }
     }
 
     fileprivate func detach(_ pet: CompanionInstance) {
         members.removeAll { $0 === pet }
         parked.removeAll { $0 === pet }
-        if pet is SnowScene.SnowBuddy {
+        if pet is DesktopWorld.SnowBuddy {
             winter.removeAll { $0 === pet }
             return
         }
@@ -71,7 +71,7 @@ import SpriteKit
     }
 }
 
-extension SnowScene {
+extension DesktopWorld {
     var buddies: [SnowBuddy] { companions.winter }
     var umbrellaWalkers: [UmbrellaWalker] { companions.rain }
 
@@ -97,7 +97,7 @@ extension SnowScene {
         }
     }
 
-    func transferCompanion(_ pet: CompanionInstance, to destination: SnowScene) {
+    func transferCompanion(_ pet: CompanionInstance, to destination: DesktopWorld) {
         guard self !== destination else { return }
         companions.detach(pet)
         if let index = companions.assigned?.firstIndex(of: pet.species) {
@@ -118,7 +118,7 @@ extension SnowScene {
         }
     }
 
-    func restorePlacedCompanions(from old: SnowScene) {
+    func restorePlacedCompanions(from old: DesktopWorld) {
         for pet in old.companions.candidates where pet.manuallyPlaced {
             switch pet.species {
             case .winter: guard Cfg.ambientTheme.isWinter else { continue }

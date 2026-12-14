@@ -1,7 +1,7 @@
 import Cocoa
 import SpriteKit
 
-extension SnowScene {
+extension DesktopWorld {
     // MARK: Garlands (top fairy lights)
 
     static let garlandPalettes: [[NSColor]] = [
@@ -124,7 +124,7 @@ extension SnowScene {
                     b.drop(vel: CGVector(dx: rnd(-120, 120), dy: rnd(140, 260)))
                 }
                 if hasSnow {
-                    release(p, vel: CGVector(dx: rnd(-80, 80), dy: 215), id: SnowScene.dockID)
+                    release(p, vel: CGVector(dx: rnd(-80, 80), dy: 215), id: DesktopWorld.dockID)
                     p.redraw()
                 }
             }
@@ -452,7 +452,7 @@ extension SnowScene {
         for _ in 0..<8 {
             spawnClump(at: CGPoint(x: tr.node.position.x + rnd(-16, 16), y: tr.node.position.y + rnd(18, 52) * tr.currentScale),
                        vel: CGVector(dx: rnd(-85, 85), dy: rnd(45, 130)),
-                       sourceID: SnowScene.dockID, discardOnLanding: true)
+                       sourceID: DesktopWorld.dockID, discardOnLanding: true)
         }
         // 原创三连点圣诞树彩蛋：释放「星愿极光光环 + 漫天金星雪暴」
         if t - tr.lastTapTime < 2.4 { tr.tapCombo += 1 } else { tr.tapCombo = 1 }
@@ -979,7 +979,7 @@ extension SnowScene {
         let sourceID: Int
         switch surface {
         case .ground: sourceID = -4
-        case .dock: sourceID = SnowScene.dockID
+        case .dock: sourceID = DesktopWorld.dockID
         case .window(let id): sourceID = id
         }
         let loX = min(prevX, front), hiX = max(prevX, front)
@@ -1399,7 +1399,7 @@ extension SnowScene {
             p.redraw()
         }
         if let d = dockPile {
-            release(d, vel: CGVector(dx: rnd(-240, 240), dy: rnd(240, 400)), id: SnowScene.dockID)
+            release(d, vel: CGVector(dx: rnd(-240, 240), dy: rnd(240, 400)), id: DesktopWorld.dockID)
             d.redraw()
         }
         if let g = ground {
@@ -1456,7 +1456,7 @@ extension SnowScene {
         if !on {
             if let p = dockPile {
                 if !Cfg.ambientTheme.isRain {
-                    release(p, vel: .zero, id: SnowScene.dockID)
+                    release(p, vel: .zero, id: DesktopWorld.dockID)
                 }
                 p.remove()
                 dockPile = nil

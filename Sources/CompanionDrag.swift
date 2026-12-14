@@ -28,7 +28,7 @@ import SpriteKit
         pet.vy = 0
     }
 
-    func restoreTapSupport(in scene: SnowScene) {
+    func restoreTapSupport(in scene: DesktopWorld) {
         if let sourceWindow {
             pet.windowPile = sourceWindow
             if let window = scene.supportedWindow(for: pet) { pet.y = window.topY }
@@ -51,7 +51,7 @@ import SpriteKit
         sampledAt = time
     }
 
-    func place(at point: CGPoint, in scene: SnowScene, cancelling: Bool = false) {
+    func place(at point: CGPoint, in scene: DesktopWorld, cancelling: Bool = false) {
         let margin: CGFloat
         let foot: CGFloat
         let head: CGFloat
@@ -70,7 +70,7 @@ import SpriteKit
     }
 }
 
-extension SnowScene {
+extension DesktopWorld {
     func beginCompanionDrag(_ pet: CompanionInstance, at point: CGPoint) {
         cancelCompanionDrag()
         if let u = pet as? UmbrellaWalker {

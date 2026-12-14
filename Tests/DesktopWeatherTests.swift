@@ -39,7 +39,7 @@ struct DesktopWeatherTests {
         let original = Cfg.showOverFullscreen
         defer { Cfg.showOverFullscreen = original }
         Cfg.showOverFullscreen = true
-        let scene = SnowScene(size: CGSize(width: 960, height: 640))
+        let scene = DesktopWorld(size: CGSize(width: 960, height: 640))
         scene.companions.assigned = [.rain(.minuet), .rain(.girl), .rain(.rabbit)]
         scene.syncWorldVisibility()
         let pet = scene.umbrellaWalkers[0], child = scene.umbrellaWalkers[1]
@@ -53,7 +53,7 @@ struct DesktopWeatherTests {
         dockGuest.root.isHidden = true
         scene.hasFullscreenApp = true
         scene.applyFullscreenSceneVisibility(true)
-        for _ in 0..<30 { scene.stepWorldLayers(1.0 / 60) }
+        for _ in 0..<30 { scene.stepRain(1.0 / 60) }
         check(pet.x > 205 && child.y < 390, "visible walkers froze on entering fullscreen")
         check(!dockGuest.root.isHidden && !dockGuest.onDock && dockGuest.y < 100,
               "companion stranded on hidden Dock")
@@ -63,10 +63,10 @@ struct DesktopWeatherTests {
         Cfg.showOverFullscreen = false
         let pausedY = child.y
         scene.syncUmbrellaWalkersCount()
-        scene.stepWorldLayers(1.0 / 60)
+        scene.stepRain(1.0 / 60)
         check(child.y == pausedY && scene.umbrellaWalkers.count == 3, "fullscreen avoidance lost or moved walkers")
         Cfg.showOverFullscreen = true
-        scene.stepWorldLayers(1.0 / 60)
+        scene.stepRain(1.0 / 60)
         check(child.y < pausedY, "turning off avoidance did not resume walkers")
         scene.hasFullscreenApp = false
         scene.applyFullscreenSceneVisibility(false)
@@ -77,8 +77,8 @@ struct DesktopWeatherTests {
 
     // 不依赖第二块物理屏幕：目标屏位于左上方，两个坐标轴的原点都不同。
     static func checkCompanionTransfer() {
-        let a = SnowScene(size: CGSize(width: 900, height: 600))
-        let b = SnowScene(size: CGSize(width: 800, height: 500))
+        let a = DesktopWorld(size: CGSize(width: 900, height: 600))
+        let b = DesktopWorld(size: CGSize(width: 800, height: 500))
         a.desktopFrame = CGRect(origin: .zero, size: a.size)
         b.desktopFrame = CGRect(origin: CGPoint(x: -800, y: 140), size: b.size)
         a.destinationAt = { b.desktopFrame.contains($0) ? b : nil }
@@ -98,7 +98,7 @@ struct DesktopWeatherTests {
         a.beginCompanionDrag(mover, at: CGPoint(x: 105, y: 26))
         let release = CGPoint(x: -535, y: 380)
         a.moveCompanion(to: release, released: false)
-        a.stepWorldLayers(1.0 / 60)
+        a.stepRain(1.0 / 60)
         check(mover.root.parent === b.rainWorldRoot && a.umbrellaWalkers.first === mover,
               "preview must change the parent but not the owner")
         if case .chaseBuddy(let id, _) = follower.behavior {
@@ -108,7 +108,7 @@ struct DesktopWeatherTests {
         for scene in [a, b] { scene.syncUmbrellaWalkersCount() }
         check(b.umbrellaWalkers.last === mover && mover.x == 260 && mover.y == 220 && !mover.dragging,
               "lost transferred instance or display-local position")
-        a.stepWorldLayers(1.0 / 60)
+        a.stepRain(1.0 / 60)
         if case .chaseBuddy(let id, _) = chaser.behavior {
             check(id == target.id && chaser.x > 300, "chase redirected after array indices shifted")
         } else { check(false, "transfer cancelled an unrelated chase") }
@@ -127,7 +127,7 @@ struct DesktopWeatherTests {
         a.cancelInteractions()
         check(!chaser.dragging && chaser.root.parent === a.rainWorldRoot && chaser.x >= 28 &&
               a.companionDrag == nil && chaser.gliding, "cancel stranded a preview on the other display")
-        let rebuilt = SnowScene(size: b.size)
+        let rebuilt = DesktopWorld(size: b.size)
         rebuilt.restorePlacedCompanions(from: b)
         CompanionRoster.distribute([.rain(.minuet), .rain(.forest)], across: [rebuilt], initial: true)
         rebuilt.syncUmbrellaWalkersCount()
@@ -146,8 +146,8 @@ struct DesktopWeatherTests {
     }
 
     static func checkCompanionPlatforms() {
-        let a = SnowScene(size: CGSize(width: 900, height: 600))
-        let b = SnowScene(size: a.size)
+        let a = DesktopWorld(size: CGSize(width: 900, height: 600))
+        let b = DesktopWorld(size: a.size)
         b.desktopFrame = CGRect(origin: CGPoint(x: 900, y: -200), size: b.size)
         a.destinationAt = { b.desktopFrame.contains($0) ? b : nil }
         let winter = a.spawnSingleBuddy(kind: .penguin, animatePop: false)
@@ -185,7 +185,7 @@ struct DesktopWeatherTests {
             pet.vx = 0; pet.vy = -65; pet.y = 181
         }
         b.stepBuddies(1.0 / 60)
-        b.stepWorldLayers(1.0 / 60)
+        b.stepRain(1.0 / 60)
         check(winter.windowPile === pile && rain.windowPile === pile && !winter.falling && !rain.gliding,
               "both renderers must land on the same visible window")
         b.tex = makeFlakeTexture()
@@ -203,7 +203,7 @@ struct DesktopWeatherTests {
         rain.land(at: pile.topY, window: pile)
         b.piles.removeAll()
         b.stepBuddies(1.0 / 60)
-        b.stepWorldLayers(1.0 / 60)
+        b.stepRain(1.0 / 60)
         check(winter.falling && rain.gliding && winter.windowPile == nil && rain.windowPile == nil,
               "removed platform left companions floating")
         b.piles[1] = pile
@@ -220,8 +220,8 @@ struct DesktopWeatherTests {
     }
 
     static func checkCompanionToggle() {
-        let a = SnowScene(size: CGSize(width: 800, height: 500))
-        let b = SnowScene(size: a.size)
+        let a = DesktopWorld(size: CGSize(width: 800, height: 500))
+        let b = DesktopWorld(size: a.size)
         for species in [CompanionSpecies.winter(.elf), .rain(.forest)] {
             CompanionRoster.distribute([species], across: [a, b])
             let pet = a.companions.members[0]
@@ -244,6 +244,26 @@ struct DesktopWeatherTests {
 
     static func main() {
         _ = NSApplication.shared
+        var reads = 0
+        let cache = WindowSnapshots { reads += 1; return [] }
+        _ = cache.windows(now: 10)
+        _ = cache.windows(now: 10.01)
+        check(reads == 1, "two displays queried the window server separately")
+        cache.invalidate()
+        _ = cache.windows(now: 10.011)
+        _ = cache.windows(now: 11)
+        check(reads == 3, "space change or interval did not refresh snapshot")
+        for theme in [AmbientTheme.winter, .rain] {
+            Cfg.ambientTheme = theme
+            let world = DesktopWorld(size: CGSize(width: 640, height: 400))
+            let host = SKView(frame: CGRect(origin: .zero, size: world.size))
+            host.presentScene(world)
+            check((world.rainFlood != nil) == theme.isRain, "inactive rain layer allocated")
+            check(world.activeWeather?.theme == theme, "wrong weather layer")
+            host.presentScene(nil)
+            check(world.activeWeather == nil && world.rainFlood == nil, "weather survived detachment")
+        }
+        print("PASS: shared window snapshots, weather setup and teardown")
         Cfg.ambientTheme = .rain
         Cfg.rainBuddySfxEnabled = false
         Cfg.rainIdleFloodEnabled = false
@@ -278,19 +298,19 @@ struct DesktopWeatherTests {
                 cat.setPose(ground)
                 check(cat.currentPose == .walkA && cat.artSprite?.texture === run, "extra pet pose \(style)")
             }
-            let testScene = SnowScene(size: CGSize(width: 640, height: 400))
+            let testScene = DesktopWorld(size: CGSize(width: 640, height: 400))
             testScene.addCompanion(cat)
             cat.gliding = false
             cat.mouseReactCooldown = 10
             cat.behaviorCooldown = 10
-            testScene.stepWorldLayers(1.0 / 60)
+            testScene.stepRain(1.0 / 60)
             let foot = cat.artSprite?.warpGeometry
-            for _ in 0..<10 { testScene.stepWorldLayers(1.0 / 60) }
+            for _ in 0..<10 { testScene.stepRain(1.0 / 60) }
             check(foot != nil && cat.artSprite?.warpGeometry !== foot, "static running paws \(style)")
             cat.hopVy = 70
-            testScene.stepWorldLayers(1.0 / 60)
+            testScene.stepRain(1.0 / 60)
             check(cat.currentPose == .jump && cat.artSprite?.warpGeometry == nil, "run deformation leaked into jump \(style)")
-            for _ in 0..<30 { testScene.stepWorldLayers(1.0 / 60) }
+            for _ in 0..<30 { testScene.stepRain(1.0 / 60) }
             check(cat.currentPose == .walkA && cat.artSprite?.texture === run, "did not resume running \(style)")
             guard style == 3 || style == 10 else { continue }
             check(BuddySFXEngine.shared.tapBuffer(style: style) == nil, "audio while muted")
@@ -312,7 +332,7 @@ struct DesktopWeatherTests {
         Cfg.rainUmbrellaCount = 11
         Cfg.loadAmbientPrefs()
         check(Cfg.rainUmbrellaCount == 11, "11-companion preference not restored")
-        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        let scene = DesktopWorld(size: CGSize(width: 1280, height: 720))
         scene.syncUmbrellaWalkersCount()
         check(scene.umbrellaWalkers.count == 11, "unexpected roster")
         let start = scene.umbrellaWalkers.map(\.x).sorted()
@@ -321,7 +341,7 @@ struct DesktopWeatherTests {
             u.x = 640; u.y = 600
             u.stepPhase = 0
         }
-        for _ in 0..<180 { scene.stepWorldLayers(1.0 / 60) }
+        for _ in 0..<180 { scene.stepRain(1.0 / 60) }
         let airborne = scene.umbrellaWalkers.map(\.x).sorted()
         check(zip(airborne, airborne.dropFirst()).allSatisfy { $1 - $0 >= 60 }, "gliding companions remained stacked")
         for u in scene.umbrellaWalkers {
@@ -331,7 +351,7 @@ struct DesktopWeatherTests {
             u.behavior = .waveAtYou(remaining: 8, duration: 8)
             u.mouseReactCooldown = 10
         }
-        for _ in 0..<180 { scene.stepWorldLayers(1.0 / 60) }
+        for _ in 0..<180 { scene.stepRain(1.0 / 60) }
         let xs = scene.umbrellaWalkers.map(\.x).sorted()
         check(zip(xs, xs.dropFirst()).allSatisfy { $1 - $0 >= 60 }, "stationary companions remained stacked")
         let left = scene.umbrellaWalkers.min { $0.x < $1.x }!
@@ -339,7 +359,7 @@ struct DesktopWeatherTests {
         left.dir = -1
         left.behavior = .walk
         left.behaviorCooldown = 10
-        for _ in 0..<60 { scene.stepWorldLayers(1.0 / 60) }
+        for _ in 0..<60 { scene.stepRain(1.0 / 60) }
         check(left.x > 40, "companion stuck at the left margin")
         print("PASS: companion spacing")
 
@@ -547,7 +567,7 @@ struct DesktopWeatherTests {
         Cfg.rainIdleFloodSeconds = 15
         Cfg.snowOnDock = false
         Cfg.windBias = 0
-        let test = SnowScene(size: CGSize(width: 960, height: 720))
+        let test = DesktopWorld(size: CGSize(width: 960, height: 720))
         let flood = RainFloodOverlay(size: test.size)
         test.rainFlood = flood
         test.dockRect = CGRect(x: 130, y: 5, width: 700, height: 75)
@@ -559,7 +579,7 @@ struct DesktopWeatherTests {
         func advance(_ seconds: Int) {
             for _ in 0..<(seconds * 60) {
                 test.t += 1.0 / 60
-                test.stepWorldLayers(1.0 / 60)
+                test.stepRain(1.0 / 60)
             }
         }
         Cfg.rainIdleFloodSeconds = 0
@@ -586,7 +606,7 @@ struct DesktopWeatherTests {
             check(TideArtwork.load(name) != nil, "missing ocean texture: \(name)")
         }
         let poses = animals.map { $0.sprite.warpGeometry }
-        for _ in 0..<9 { test.stepWorldLayers(1.0 / 60) }
+        for _ in 0..<9 { test.stepRain(1.0 / 60) }
         for (animal, pose) in zip(animals, poses) {
             check(pose != nil && pose !== animal.sprite.warpGeometry, "static pose for \(animal.species)")
             check(animal.art === TideArtwork.forSpecies(animal.species), "uncached ocean artwork")
@@ -650,7 +670,7 @@ struct DesktopWeatherTests {
 
     static func testWinterMotion() {
         Cfg.snowballsEnabled = false
-        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        let scene = DesktopWorld(size: CGSize(width: 1280, height: 720))
         let a = scene.spawnSingleBuddy(kind: .puppy, animatePop: false)
         let b = scene.spawnSingleBuddy(kind: .penguin, animatePop: false)
         a.x = 400; b.x = 430
@@ -672,7 +692,7 @@ struct DesktopWeatherTests {
         Cfg.windBias = 0
         Cfg.rainUmbrellaEnabled = true
         Cfg.rainBuddySfxEnabled = false
-        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        let scene = DesktopWorld(size: CGSize(width: 1280, height: 720))
         func walker(_ x: CGFloat, _ direction: CGFloat, _ speed: CGFloat) -> UmbrellaWalker {
             let u = UmbrellaWalker(style: 3, x: x, y: 6)
             u.gliding = false
@@ -690,7 +710,7 @@ struct DesktopWeatherTests {
             for u in [fast, slow] { scene.addCompanion(u) }
             var overlapFrames = 0
             for _ in 0..<180 {
-                scene.stepWorldLayers(1.0 / 60)
+                scene.stepRain(1.0 / 60)
                 if abs(fast.x - slow.x) < 26 && abs(fast.body.position.y - slow.body.position.y) < 28 { overlapFrames += 1 }
             }
             check(fast.x > slow.x + 40 && fast.dir == 1 && slow.dir == heading, "blocked by encounter (heading \(heading))")
@@ -702,7 +722,7 @@ struct DesktopWeatherTests {
         var lo = group.map(\.x), hi = lo
         for _ in 0..<(90 * 30) {
             scene.t += 1.0 / 30
-            scene.stepWorldLayers(1.0 / 30)
+            scene.stepRain(1.0 / 30)
             for (i, u) in group.enumerated() {
                 lo[i] = min(lo[i], u.x)
                 hi[i] = max(hi[i], u.x)
@@ -724,7 +744,7 @@ struct DesktopWeatherTests {
         var passingFrames = 0
         for _ in 0..<(90 * 30) {
             scene.t += 1.0 / 30
-            scene.stepWorldLayers(1.0 / 30)
+            scene.stepRain(1.0 / 30)
             for (i, u) in mixed.enumerated() {
                 lo[i] = min(lo[i], u.x)
                 hi[i] = max(hi[i], u.x)

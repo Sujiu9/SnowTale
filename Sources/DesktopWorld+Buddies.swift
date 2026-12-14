@@ -1,7 +1,7 @@
 import Cocoa
 import SpriteKit
 
-extension SnowScene {
+extension DesktopWorld {
     // MARK: - 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗 / 小企鹅 / 小麋鹿 / 姜饼人 / 北极熊 / 小精灵）
 
     @discardableResult
@@ -442,7 +442,7 @@ extension SnowScene {
             for _ in 0..<8 {
                 spawnClump(at: CGPoint(x: b.x + rnd(-10, 10), y: b.y + 10),
                            vel: CGVector(dx: rnd(-110, 110), dy: rnd(90, 190)),
-                           sourceID: SnowScene.dockID, discardOnLanding: true)
+                           sourceID: DesktopWorld.dockID, discardOnLanding: true)
             }
         default:
             // 蹦起顺手朝前方抛出一颗雪球
@@ -655,7 +655,7 @@ extension SnowScene {
                 for _ in 0..<8 {
                     self.spawnClump(at: muzzlePt,
                                     vel: CGVector(dx: dir * rnd(70, 160), dy: rnd(40, 130)),
-                                    sourceID: SnowScene.dockID, discardOnLanding: true)
+                                    sourceID: DesktopWorld.dockID, discardOnLanding: true)
                 }
 
                 // 按精准抛物线射向目标点（绝对从炮口前方发出，不再命中自身）
@@ -1344,7 +1344,7 @@ extension SnowScene {
                 if let p = surf.pile, let c = p.col(at: b.x), p.h[c] > 4, Int(t * 60).isMultiple(of: 16) {
                     spawnClump(at: CGPoint(x: b.x - b.dir * 6, y: b.y + 3),
                                vel: CGVector(dx: -b.dir * rnd(20, 45), dy: rnd(30, 65)),
-                               sourceID: SnowScene.dockID, discardOnLanding: true)
+                               sourceID: DesktopWorld.dockID, discardOnLanding: true)
                 }
 
                 if b.timer <= 0 {

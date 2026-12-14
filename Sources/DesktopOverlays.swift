@@ -4,7 +4,7 @@ import SpriteKit
 @MainActor final class DesktopOverlay {
     let window: OverlayWindow
     let view: OverlaySKView
-    let scene: SnowScene
+    let scene: DesktopWorld
     let displayID: NSNumber?
     let scale: CGFloat
 
@@ -30,7 +30,7 @@ import SpriteKit
         view.ignoresSiblingOrder = true
         window.contentView = view
         window.setFrame(frame, display: false)
-        scene = SnowScene(size: frame.size)
+        scene = DesktopWorld(size: frame.size)
         scene.scaleMode = .resizeFill
         scene.desktopFrame = frame
         scene.displayBounds = CGRect(x: frame.minX, y: (NSScreen.screens.first?.frame.maxY ?? frame.maxY) - frame.maxY,
@@ -65,6 +65,7 @@ extension AppDelegate {
     }
 
     func rebuildOverlays() {
+        WindowSnapshots.shared.invalidate()
         let screens = selectedScreens
         guard !screens.isEmpty else { return }
         let previous = overlays
@@ -100,7 +101,7 @@ extension AppDelegate {
     func syncWinterBuddies(animated: Bool = false) {
         guard Cfg.ambientTheme.isWinter, !overlays.isEmpty else { return }
         if Cfg.dockBuddyEnabled && !Cfg.buddyCounts.contains(where: { $0 > 0 }) {
-            Cfg.buddyCounts = Array(repeating: 1, count: SnowScene.BuddyKind.allCases.count)
+            Cfg.buddyCounts = Array(repeating: 1, count: DesktopWorld.BuddyKind.allCases.count)
         }
         CompanionRoster.distribute(CompanionRoster.winterSelection, across: scenes,
                                    enabled: Cfg.dockBuddyEnabled, animated: animated)
@@ -163,6 +164,7 @@ extension AppDelegate {
     }
 
     @objc func spaceChanged() {
+        WindowSnapshots.shared.invalidate()
         guard !suspended else { return }
         scenes.forEach { $0.noteSpaceChange(); $0.dockAcc = 1 }
         syncRendering()
@@ -180,6 +182,7 @@ extension AppDelegate {
     }
 
     @objc func screensChanged() {
+        WindowSnapshots.shared.invalidate()
         guard !suspended else { return }
         let screens = selectedScreens
         if screens.count != overlays.count || !zip(overlays, screens).allSatisfy({ $0.matches($1) }) {

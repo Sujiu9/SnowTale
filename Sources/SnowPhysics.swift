@@ -157,7 +157,7 @@ let layers: [Layer] = [
     var dropStartY: CGFloat = 0
     var markedForRemoval = false
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
-    weak var shooter: SnowScene.SnowBuddy?
+    weak var shooter: DesktopWorld.SnowBuddy?
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
         body = SKSpriteNode(texture: bodyTex)

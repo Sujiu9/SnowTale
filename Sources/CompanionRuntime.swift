@@ -89,7 +89,7 @@ import SpriteKit
     }
 }
 
-extension SnowScene {
+extension DesktopWorld {
     /// 雨天的可站立 Dock 与积雪层无关；潮位以下的窗口不能落脚。
     func landCompanion(_ pet: CompanionInstance, from previousY: CGFloat, dock: CGRect?,
                        floor: CGFloat, waterLevel: CGFloat? = nil) -> Bool {
