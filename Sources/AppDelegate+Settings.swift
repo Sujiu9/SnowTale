@@ -393,6 +393,16 @@ extension AppDelegate {
         scenes.forEach { $0.shower() }
     }
 
+    func summonAuroraWhale() {
+        guard Cfg.ambientTheme.isAurora else { return }
+        scenes.forEach { $0.auroraLayer?.summonWhaleSoon() }
+    }
+
+    func nudgeAuroraMeteors() {
+        guard Cfg.ambientTheme.isAurora else { return }
+        scenes.forEach { $0.auroraLayer?.nudgeMeteorSoon() }
+    }
+
     // MARK: - 雨日场景
 
     func toggleRainUmbrellas() {

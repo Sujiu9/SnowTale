@@ -27,16 +27,23 @@ import Cocoa
                   value: { Cfg.auroraStars }) { Cfg.auroraStars = $0 }
         addSlider(to: sky, meta: ("流星频率", "关闭", "频繁"), symbol: "star.fill",
                   range: Cfg.auroraMeteorRange, multiplier: true,
-                  value: { Cfg.auroraMeteorRate }) { Cfg.auroraMeteorRate = $0 }
+                  value: { Cfg.auroraMeteorRate }) { [weak app] v in
+            let wasOff = Cfg.auroraMeteorRate <= 0.01
+            Cfg.auroraMeteorRate = v
+            if wasOff && v > 0.01 { app?.nudgeAuroraMeteors() }
+        }
         addRow(to: sky, views: [
             toggle("月亮", symbol: "moon.fill", value: { Cfg.auroraMoon }) { Cfg.auroraMoon.toggle() },
-            toggle("星鲸", symbol: "water.waves", value: { Cfg.auroraWhale }) { Cfg.auroraWhale.toggle() },
+            toggle("星鲸", symbol: "water.waves", value: { Cfg.auroraWhale }) { [weak app] in
+                Cfg.auroraWhale.toggle()
+                if Cfg.auroraWhale { app?.summonAuroraWhale() }
+            },
         ])
         addRow(to: sky, views: [
             toggle("鼠标星尘", symbol: "cursorarrow", value: { Cfg.auroraTrails }) { Cfg.auroraTrails.toggle() },
             toggle("空闲效果", symbol: "clock.fill", value: { Cfg.auroraIdle }) { Cfg.auroraIdle.toggle() },
         ])
-        let buddies = toggle("🐾 极夜伙伴", symbol: "pawprint.fill", value: { Cfg.auroraBuddies }) { [weak app] in
+        let buddies = toggle("极夜伙伴", symbol: "pawprint.fill", value: { Cfg.auroraBuddies }) { [weak app] in
             Cfg.auroraBuddies.toggle()
             app?.distributeWalkers()
         }

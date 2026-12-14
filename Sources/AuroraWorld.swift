@@ -62,8 +62,14 @@ import SpriteKit
 
     private(set) var stars: [Star] = []
     private(set) var activeMeteors: [Meteor] = []
-    private var dustMotes: [Stardust] = []
+    private(set) var dustMotes: [Stardust] = []
     private var dustPool: [SKSpriteNode] = []
+    var curtainHeightForTest: CGFloat { curtainNode.size.height }
+    var curtainHiddenForTest: Bool { curtainNode.isHidden }
+    var moonHiddenForTest: Bool { moonNode.isHidden }
+    var whaleActiveForTest: Bool { whaleActive && !whaleRoot.isHidden }
+    var auroraPhaseForTest: Float { uPhase.floatValue }
+    var paletteC1ForTest: vector_float3 { uC1.vectorFloat3Value }
 
     private var starTex: SKTexture?
     private var meteorTex: SKTexture?
@@ -171,7 +177,7 @@ import SpriteKit
         let starDensity = min(1.0, Cfg.auroraStars + idleBoost * 0.25)
         let starStride = lowPower ? 2 : 1
         for (i, s) in stars.enumerated() {
-            if (starStride == 2 && i % 2 == 1) || s.threshold > starDensity {
+            if starDensity <= 0.005 || (starStride == 2 && i % 2 == 1) || s.threshold >= starDensity {
                 s.node.isHidden = true
                 continue
             }
@@ -211,6 +217,16 @@ import SpriteKit
         stars.removeAll()
         starLayer.removeAllChildren()
         root.removeFromParent()
+    }
+
+    /// 用户刚打开星鲸开关时立即召唤，给予即时视觉反馈
+    func summonWhaleSoon() {
+        if !whaleActive { whaleCooldown = min(whaleCooldown, 0.25) }
+    }
+
+    /// 用户调高流星频率时缩短等待冷却，立即能看到流星划落
+    func nudgeMeteorSoon() {
+        if Cfg.auroraMeteorRate > 0.01 { meteorCooldown = min(meteorCooldown, 1.0) }
     }
 
     /// 召唤一场璀璨流星雨（即使关闭自动流星也立即可触发）
@@ -300,14 +316,14 @@ import SpriteKit
         }
         void main() {
             vec2 uv = v_tex_coord;
-            float t = u_phase * 0.52;
+            float t = u_phase * 1.35;
 
             // Distortion-free 3D camera ray looking upward into the Arctic night sky vault
             vec2 p = vec2((uv.x - 0.5) * u_aspect, mix(0.10, 0.54, uv.y));
             vec3 ro = vec3(0.0, 0.0, -6.7);
             vec3 rd = normalize(vec3(p.x, p.y, 1.32));
             // Balanced yaw so sweeping 3D aurora curtains span gracefully across the sky
-            rd.xz = rot2(-0.10 + sin(t * 0.022) * 0.09) * rd.xz;
+            rd.xz = rot2(-0.10 + sin(t * 0.032) * 0.11) * rd.xz;
             rd.xy = rot2(0.03) * rd.xy;
 
             // 1. Volumetric 3D ray-plane aurora accumulation
@@ -326,8 +342,8 @@ import SpriteKit
                 float pt = (0.82 + pow(fi, 1.42) * 0.0022) / (rd.y * 2.0 + 0.42);
                 pt -= of;
                 vec3 bpos = ro + pt * rd;
-                vec2 sampleP = bpos.zx + vec2(t * 0.042, -t * 0.024);
-                float rawRzt = triNoise2d(sampleP, 0.052, t);
+                vec2 sampleP = bpos.zx + vec2(t * 0.056, -t * 0.032);
+                float rawRzt = triNoise2d(sampleP, 0.088, t);
                 // Threshold out diffuse noise floor so empty sky is true 0.0 (zero box edges & zero grey haze)
                 float rzt = smoothstep(0.072, 0.48, rawRzt) * 0.72;
 
@@ -406,10 +422,10 @@ import SpriteKit
     }
 
     private func layoutCurtain(size: CGSize) {
-        // 默认 0.40 覆盖顶部约 32%（经平滑淡出，主极光在顶部 ~22% 立体舒展，下方工作区完全通透）
-        let raw = min(1.0, max(0.1, Cfg.auroraHeight + idleBoost * 0.28))
-        let frac = min(0.78, 0.14 + raw * 0.46)
-        let h = max(160, size.height * frac)
+        // 10% -> 顶部精致天际带(~21%)，40% 默认 -> 优雅高空(~38%)，100% -> 壮丽全景极光(~74%)
+        let raw = min(1.0, max(0.1, Cfg.auroraHeight + idleBoost * 0.25))
+        let frac = min(0.80, 0.15 + raw * 0.59)
+        let h = max(165, size.height * frac)
         curtainNode.size = CGSize(width: size.width, height: h)
         curtainNode.position = CGPoint(x: size.width * 0.5, y: size.height)
     }
@@ -426,8 +442,8 @@ import SpriteKit
             (vector_float3(1.00, 0.44, 0.72), vector_float3(1.00, 0.66, 0.48), vector_float3(0.68, 0.38, 0.96)),
         ]
         if (0..<palettes.count).contains(index) { return palettes[index] }
-        // 4 极夜奇迹：4 套主题平滑演化循环
-        let cycle = (time * 0.05).truncatingRemainder(dividingBy: CGFloat(palettes.count))
+        // 4 极夜奇迹：4 套主题平滑演化循环（约每 7 秒自然过渡一套配色）
+        let cycle = (time * 0.14).truncatingRemainder(dividingBy: CGFloat(palettes.count))
         let idxA = Int(floor(cycle)) % palettes.count
         let idxB = (idxA + 1) % palettes.count
         let frac = Float(cycle - floor(cycle))
@@ -522,7 +538,7 @@ import SpriteKit
         if rate > 0.01 {
             meteorCooldown -= dt * rate
             if meteorCooldown <= 0 {
-                meteorCooldown = rnd(7.5, 18.0)
+                meteorCooldown = rnd(3.2, 8.5)
                 let roll = CGFloat.random(in: 0...1)
                 if roll < 0.08 {
                     spawnMeteor(size: size, kind: .wishing)
@@ -662,10 +678,12 @@ import SpriteKit
     // MARK: - 鼠标星尘与粒子池
 
     private func stepMouseTrails(dt: CGFloat, mouse: CGPoint, lowPower: Bool) {
-        if Cfg.auroraTrails && !lowPower {
+        if Cfg.auroraTrails {
+            let minDist: CGFloat = lowPower ? 26 : 13
+            let maxCount = lowPower ? 18 : 36
             let dist = hypot(mouse.x - lastTrailMouse.x, mouse.y - lastTrailMouse.y)
-            if dist > 14 && dist < 420 {
-                spawnDust(at: CGPoint(x: mouse.x + rnd(-5, 5), y: mouse.y + rnd(-5, 5)),
+            if dist > minDist && dist < 420 && dustMotes.count < maxCount {
+                spawnDust(at: CGPoint(x: mouse.x + rnd(-4, 4), y: mouse.y + rnd(-4, 4)),
                           vel: CGVector(dx: rnd(-14, 14), dy: rnd(-20, 10)),
                           color: AmbientTheme.aurora.accentColor,
                           size: rnd(3.8, 6.6), life: rnd(0.45, 0.85))

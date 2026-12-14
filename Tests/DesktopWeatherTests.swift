@@ -342,6 +342,98 @@ struct DesktopWeatherTests {
         Cfg.auroraHeight = prevH
         Cfg.auroraBrightness = prevB
         Cfg.auroraStars = prevS
+
+        // 逐项实测极夜面板的每一个按钮、滑块与开关（确保全部真实驱动场景状态）
+        // 1. 5 套配色：翡翠/紫/冰蓝/玫瑰互不相同，循环模式随时间平滑演进
+        var palColors: [vector_float3] = []
+        for idx in 0..<4 {
+            Cfg.auroraPalette = idx
+            aurora.step(in: world, dt: 1.0 / 30)
+            palColors.append(aurora.paletteC1ForTest)
+        }
+        check(palColors[0] != palColors[1] && palColors[1] != palColors[2] && palColors[2] != palColors[3],
+              "aurora palette pills did not switch shader colors")
+        Cfg.auroraPalette = 4
+        aurora.step(in: world, dt: 1.0 / 30)
+        let cycStart = aurora.paletteC1ForTest
+        for _ in 0..<30 { aurora.step(in: world, dt: 0.25) }
+        check(aurora.paletteC1ForTest != cycStart, "aurora cycling palette did not visibly evolve")
+
+        // 2. 光幕高度滑块 (10% -> 100%)
+        Cfg.auroraHeight = 0.10
+        aurora.step(in: world, dt: 1.0 / 30)
+        let hLow = aurora.curtainHeightForTest
+        Cfg.auroraHeight = 1.00
+        aurora.step(in: world, dt: 1.0 / 30)
+        let hHigh = aurora.curtainHeightForTest
+        check(hHigh > hLow * 2.2, "aurora height slider did not scale curtain height (\(hLow) -> \(hHigh))")
+
+        // 3. 流动速度滑块 (0.1x vs 3.0x)
+        Cfg.auroraSpeed = 0.1
+        let p0 = aurora.auroraPhaseForTest
+        aurora.step(in: world, dt: 0.5)
+        let dpSlow = aurora.auroraPhaseForTest - p0
+        Cfg.auroraSpeed = 3.0
+        let p1 = aurora.auroraPhaseForTest
+        aurora.step(in: world, dt: 0.5)
+        let dpFast = aurora.auroraPhaseForTest - p1
+        check(dpFast > dpSlow * 15.0, "aurora speed slider did not accelerate phase (\(dpSlow) vs \(dpFast))")
+
+        // 4. 极光亮度=0 且 星空=0 时隐藏幕布；星星密度 0% -> 100% 控制可见星数
+        Cfg.auroraBrightness = 0
+        Cfg.auroraStars = 0
+        aurora.step(in: world, dt: 1.0 / 30)
+        check(aurora.curtainHiddenForTest, "zero brightness + zero stars should hide curtain")
+        check(aurora.stars.allSatisfy { $0.node.isHidden }, "zero star density left visible stars")
+        Cfg.auroraBrightness = 0.7
+        Cfg.auroraStars = 1.0
+        Cfg.saveBattery = false
+        aurora.step(in: world, dt: 1.0 / 30)
+        check(!aurora.curtainHiddenForTest && aurora.stars.filter { !$0.node.isHidden }.count > 60,
+              "100% star density did not show stars")
+
+        // 5. 月亮开关
+        Cfg.auroraMoon = false
+        aurora.step(in: world, dt: 1.0 / 30)
+        check(aurora.moonHiddenForTest, "moon toggle OFF did not hide moon")
+        Cfg.auroraMoon = true
+        aurora.step(in: world, dt: 1.0 / 30)
+        check(!aurora.moonHiddenForTest, "moon toggle ON did not show moon")
+
+        // 6. 星鲸开关（打开后立刻召唤，关闭后立刻隐藏）
+        Cfg.auroraWhale = false
+        aurora.step(in: world, dt: 1.0 / 30)
+        check(!aurora.whaleActiveForTest, "whale toggle OFF did not hide whale")
+        Cfg.auroraWhale = true
+        aurora.summonWhaleSoon()
+        for _ in 0..<15 { aurora.step(in: world, dt: 1.0 / 30) }
+        check(aurora.whaleActiveForTest, "whale toggle ON did not summon whale promptly")
+
+        // 7. 鼠标星尘开关（即使开启低性能模式也必须有星尘！）
+        Cfg.saveBattery = true
+        Cfg.auroraTrails = true
+        world.desktopFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        aurora.step(in: world, dt: 1.0 / 30)
+        for stepIdx in 1...6 {
+            world.desktopFrame = CGRect(x: CGFloat(stepIdx * 40), y: 0, width: 1440, height: 900)
+            aurora.step(in: world, dt: 1.0 / 30)
+        }
+        check(!aurora.dustMotes.isEmpty, "mouse trails toggle ON produced no stardust in low-power mode")
+        Cfg.saveBattery = false
+
+        // 8. 流星频率调高后快速触发自动流星
+        Cfg.auroraMeteorRate = 3.0
+        aurora.nudgeMeteorSoon()
+        let beforeAutoMeteors = aurora.activeMeteors.count
+        for _ in 0..<25 { aurora.step(in: world, dt: 1.0 / 30) }
+        check(aurora.activeMeteors.count >= beforeAutoMeteors && !aurora.activeMeteors.isEmpty,
+              "meteor rate slider did not spawn automatic meteors")
+
+        // 9. 空闲效果开关关闭时确保 idleBoost 归零
+        Cfg.auroraIdle = false
+        for _ in 0..<10 { aurora.step(in: world, dt: 0.2) }
+        check(aurora.idleBoost == 0, "idle toggle OFF did not keep idleBoost at 0")
+
         check(world.umbrellaWalkers.count == Cfg.rainUmbrellaCount, "aurora companions count mismatch")
         Cfg.auroraBuddies = false
         world.syncUmbrellaWalkersCount()

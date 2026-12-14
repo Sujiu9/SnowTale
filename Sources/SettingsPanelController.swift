@@ -334,6 +334,9 @@ import Cocoa
             row.addArrangedSubview(pill)
             displayPills.append((mode, pill))
         }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
         stack.addArrangedSubview(row)
         row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
     }
