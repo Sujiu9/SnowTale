@@ -42,7 +42,7 @@ import SpriteKit
     let root = SKNode()
     private let curtainNode = SKSpriteNode()
     private var curtainShader: SKShader?
-    private let uTime = SKUniform(name: "u_time", float: 0)
+    private let uPhase = SKUniform(name: "u_phase", float: 0)
     private let uBrightness = SKUniform(name: "u_brightness", float: 0.7)
     private let uQuality = SKUniform(name: "u_quality", float: 1.0)
     private let uC1 = SKUniform(name: "u_c1", vectorFloat3: vector_float3(0.18, 0.96, 0.66))
@@ -151,7 +151,7 @@ import SpriteKit
 
         // 2. 更新 GLSL 极光光幕（配色、高度、亮度、流动时间）
         layoutCurtain(size: size)
-        uTime.floatValue = Float(auroraTime)
+        uPhase.floatValue = Float(auroraTime)
         let effBright = min(1.0, Cfg.auroraBrightness + idleBoost * 0.22)
         uBrightness.floatValue = Float(effBright)
         uQuality.floatValue = lowPower ? 0.5 : 1.0
@@ -219,54 +219,91 @@ import SpriteKit
 
     // MARK: - 极光 GLSL 着色器
 
+    private static func makeUnitTexture() -> SKTexture {
+        let img = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { r in
+            NSColor.white.setFill()
+            r.fill()
+            return true
+        }
+        return SKTexture(image: img)
+    }
+
     private func setupCurtain(in world: DesktopWorld) {
         guard curtainShader == nil else { return }
+        // Pure ASCII GLSL ES 1.00 for Apple Silicon / Intel SpriteKit Metal translator.
         let src = """
+        float hash11(float p) {
+            p = fract(p * 0.1031);
+            p *= p + 33.33;
+            p *= p + p;
+            return fract(p);
+        }
+        float vnoise(float x) {
+            float i = floor(x);
+            float f = fract(x);
+            float u = f * f * (3.0 - 2.0 * f);
+            return mix(hash11(i), hash11(i + 1.0), u);
+        }
+        float fbm1(float x) {
+            float v = 0.0;
+            float a = 0.5;
+            for (int k = 0; k < 4; k++) {
+                v += a * vnoise(x);
+                x = x * 2.03 + 17.1;
+                a *= 0.5;
+            }
+            return v;
+        }
+        float curtain(vec2 uv, float t, float baseY, float freq, float drift, float tilt) {
+            float x = uv.x;
+            float y = uv.y;
+            float sway = (fbm1(x * freq + t * drift) - 0.5) * 0.28
+                       + sin(x * (freq * 1.9) - t * drift * 0.7) * 0.07;
+            float arch = -0.14 * (x - 0.5) * (x - 0.5);
+            float ridge = baseY + arch + sway;
+            float dy = y - ridge;
+            // Crisp glowing lower rim + tall misty upward curtain veil
+            float shape = dy >= 0.0 ? exp(-dy * 3.8) : exp(dy * 15.0);
+            float rim = exp(-dy * dy * 130.0) * 0.55;
+            // Fine silk vertical rays gently tilted along the ribbon
+            float rx = x + dy * tilt;
+            float fineRays = 0.55 + 0.30 * fbm1(rx * 26.0 + t * 0.28)
+                           + 0.15 * sin(rx * 115.0 + fbm1(rx * 8.0 + t * 0.18) * 6.0 + t * 0.6);
+            float shimmer = 0.72 + 0.28 * fbm1(x * 3.5 - t * 0.22);
+            return (shape * fineRays + rim * (0.7 + 0.3 * fineRays)) * shimmer;
+        }
         void main() {
             vec2 uv = v_tex_coord;
-            float t = u_time;
+            float t = u_phase;
             float x = uv.x;
             float y = uv.y;
 
-            // 三层柔和流动丝绸光带（带纵向极光光丝与自然明暗呼吸）
-            float w1 = 0.56 + 0.14 * sin(x * 5.2 + t * 0.42) + 0.07 * sin(x * 11.4 - t * 0.27);
-            float w2 = 0.44 + 0.16 * sin(x * 3.8 - t * 0.34 + 1.6) + 0.06 * cos(x * 9.6 + t * 0.48);
-            float w3 = 0.66 + 0.12 * cos(x * 6.4 + t * 0.30 + 3.1);
+            float c1 = curtain(uv, t, 0.42, 2.4, 0.14, -0.18);
+            float c2 = curtain(uv, t + 4.2, 0.54, 1.9, -0.11, 0.14) * 0.82;
+            float c3 = curtain(uv, t + 9.1, 0.32, 3.1, 0.18, -0.10) * 0.58 * u_quality;
 
-            float d1 = y - w1;
-            float d2 = y - w2;
-            float d3 = y - w3;
+            // Physical altitude color transition: bright emerald/mint base -> cyan mid -> violet/rose upper veil
+            float alt = clamp((y - 0.22) / 0.70, 0.0, 1.0);
+            vec3 ribbon1 = mix(u_c1, mix(u_c2, u_c3, smoothstep(0.35, 0.92, alt)), smoothstep(0.12, 0.78, alt));
+            vec3 ribbon2 = mix(u_c2, u_c3, smoothstep(0.20, 0.85, alt));
+            vec3 col = ribbon1 * c1 * 0.95 + ribbon2 * c2 * 0.85 + mix(u_c1, u_c3, alt) * c3 * 0.75;
 
-            // 下缘锐利亮带 + 向上延展的轻盈光幕拖尾
-            float band1 = exp(-pow(d1 * (d1 > 0.0 ? 3.2 : 9.5), 2.0));
-            float band2 = exp(-pow(d2 * (d2 > 0.0 ? 2.9 : 8.5), 2.0));
-            float band3 = exp(-pow(d3 * (d3 > 0.0 ? 3.6 : 10.0), 2.0)) * u_quality;
-
-            // 竖向光丝纹理（真实极光帘幕质感）
-            float rays1 = 0.58 + 0.42 * sin(x * 46.0 + sin(x * 9.0 + t * 0.55) * 3.2 + t * 0.85);
-            float rays2 = 0.60 + 0.40 * sin(x * 34.0 - cos(x * 7.5 - t * 0.42) * 2.8 - t * 0.65);
-            float pulse = 0.82 + 0.18 * sin(t * 0.72 + x * 2.4);
-
-            float i1 = band1 * rays1 * pulse;
-            float i2 = band2 * rays2 * (0.78 + 0.22 * cos(t * 0.58 - x * 3.1));
-            float i3 = band3 * (0.65 + 0.35 * sin(x * 28.0 + t * 1.1));
-
-            vec3 col = u_c1 * i1 * 1.05 + u_c2 * i2 * 0.90 + u_c3 * i3 * 0.75;
-            // 顶部和底部平滑过渡透明，绝不生硬截断桌面
-            float bottomFade = smoothstep(0.0, 0.36, y);
+            float bottomFade = smoothstep(0.0, 0.28, y);
             float topFade = smoothstep(1.0, 0.86, y);
-            float edgeFade = smoothstep(0.0, 0.08, x) * smoothstep(1.0, 0.92, x);
-            float alpha = clamp((i1 * 0.52 + i2 * 0.44 + i3 * 0.32) * bottomFade * topFade * edgeFade * u_brightness, 0.0, 0.76);
+            float edgeFade = smoothstep(0.0, 0.06, x) * smoothstep(1.0, 0.94, x);
+            float energy = (c1 * 0.46 + c2 * 0.36 + c3 * 0.26) * bottomFade * topFade * edgeFade * u_brightness;
+            float alpha = clamp(energy, 0.0, 0.72);
             gl_FragColor = vec4(col * alpha, alpha);
         }
         """
-        let shader = SKShader(source: src, uniforms: [uTime, uBrightness, uQuality, uC1, uC2, uC3])
+        let shader = SKShader(source: src, uniforms: [uPhase, uBrightness, uQuality, uC1, uC2, uC3])
         curtainShader = shader
-        curtainNode.color = .white
+        curtainNode.texture = Self.makeUnitTexture()
+        curtainNode.color = .clear
         curtainNode.shader = shader
         curtainNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
         curtainNode.zPosition = 0.1
-        curtainNode.blendMode = .alpha
+        curtainNode.blendMode = .add
     }
 
     private func layoutCurtain(size: CGSize) {
