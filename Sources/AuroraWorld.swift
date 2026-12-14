@@ -94,9 +94,11 @@ import SpriteKit
         setupCurtain(in: world)
         starLayer.zPosition = 0.2
         constellationNode.zPosition = 0.35
-        constellationNode.strokeColor = NSColor(calibratedRed: 0.74, green: 0.94, blue: 1.0, alpha: 0.34)
-        constellationNode.lineWidth = 0.9
-        constellationNode.glowWidth = 1.6
+        constellationNode.strokeColor = NSColor(calibratedRed: 0.74, green: 0.92, blue: 1.0, alpha: 0.18)
+        constellationNode.lineWidth = 0.55
+        constellationNode.glowWidth = 0.0
+        constellationNode.lineCap = .round
+        constellationNode.lineJoin = .round
         constellationNode.blendMode = .add
 
         moonNode.zPosition = 0.6
@@ -301,87 +303,95 @@ import SpriteKit
             float t = u_phase * 0.52;
 
             // Distortion-free 3D camera ray looking upward into the Arctic night sky vault
-            vec2 p = vec2((uv.x - 0.5) * u_aspect, mix(0.11, 0.58, uv.y));
+            vec2 p = vec2((uv.x - 0.5) * u_aspect, mix(0.10, 0.54, uv.y));
             vec3 ro = vec3(0.0, 0.0, -6.7);
             vec3 rd = normalize(vec3(p.x, p.y, 1.32));
-            // Subtle camera yaw & roll so the aurora arcs sweep diagonally with natural 3D depth
-            rd.xz = rot2(-0.24 + sin(t * 0.025) * 0.08) * rd.xz;
-            rd.xy = rot2(0.04) * rd.xy;
+            // Balanced yaw so sweeping 3D aurora curtains span gracefully across the sky
+            rd.xz = rot2(-0.10 + sin(t * 0.022) * 0.09) * rd.xz;
+            rd.xy = rot2(0.03) * rd.xy;
 
-            // 1. Volumetric 3D ray-plane aurora accumulation (36 stacked thermosphere slices)
+            // 1. Volumetric 3D ray-plane aurora accumulation
+            // In low-power mode, keep full 0..35 altitude span with 20 wider steps (same visual height & colors!)
             vec3 aurCol = vec3(0.0);
             float aurDens = 0.0;
             vec4 avgCol = vec4(0.0);
-            float jit = hash21(gl_FragCoord.xy) * 0.006;
+            float jit = hash21(gl_FragCoord.xy);
+            float stepScale = u_quality < 0.7 ? 1.8 : 1.0;
 
             for (int i = 0; i < 36; i++) {
-                if (u_quality < 0.7 && i >= 22) { break; }
-                float fi = float(i);
-                float of = jit * smoothstep(0.0, 14.0, fi);
+                // Sub-step dithering completely removes horizontal slice banding even in low-power 20-step mode
+                float fi = (float(i) + jit * 0.92) * stepScale;
+                if (fi > 35.8) { break; }
+                float of = jit * (0.007 * stepScale) * smoothstep(0.0, 14.0, fi);
                 float pt = (0.82 + pow(fi, 1.42) * 0.0022) / (rd.y * 2.0 + 0.42);
                 pt -= of;
                 vec3 bpos = ro + pt * rd;
-                vec2 sampleP = bpos.zx + vec2(t * 0.045, -t * 0.028);
-                float rawRzt = triNoise2d(sampleP, 0.055, t);
-                // Threshold out diffuse noise floor so empty sky is true 0.0 (eliminates box edges & haze)
-                float rzt = smoothstep(0.095, 0.50, rawRzt) * 0.68;
+                vec2 sampleP = bpos.zx + vec2(t * 0.042, -t * 0.024);
+                float rawRzt = triNoise2d(sampleP, 0.052, t);
+                // Threshold out diffuse noise floor so empty sky is true 0.0 (zero box edges & zero grey haze)
+                float rzt = smoothstep(0.072, 0.48, rawRzt) * 0.72;
 
                 // Physical altitude emission spectrum:
                 // lowest altitude = electric emerald/c1 -> mid = ice-aqua/c2 -> upper tips = vivid violet/c3
-                float alt = fi / 35.0;
-                vec3 cMid = mix(u_c1, u_c2, smoothstep(0.08, 0.44, alt));
-                vec3 cAlt = mix(cMid, u_c3, smoothstep(0.28, 0.84, alt));
-                // Luminous white-mint plasma core along the sharpest lower fold crests
-                vec3 cSlice = cAlt + vec3(0.16, 0.24, 0.18) * smoothstep(0.36, 0.64, rzt) * (1.0 - alt * 0.85);
+                float alt = clamp(fi / 35.0, 0.0, 1.0);
+                vec3 cMid = mix(u_c1, u_c2, smoothstep(0.08, 0.45, alt));
+                vec3 cAlt = mix(cMid, u_c3, smoothstep(0.28, 0.85, alt));
+                vec3 cSlice = cAlt + vec3(0.14, 0.22, 0.16) * smoothstep(0.38, 0.68, rzt) * (1.0 - alt * 0.85);
 
                 vec4 col2 = vec4(cSlice * rzt, rzt);
                 avgCol = mix(avgCol, col2, 0.5);
-                float weight = exp2(-fi * 0.060 - 2.10) * smoothstep(0.0, 4.0, fi);
+                float weight = exp2(-fi * 0.058 - 2.02) * smoothstep(0.0, 3.8, fi) * stepScale;
                 aurCol += avgCol.rgb * weight;
                 aurDens += avgCol.a * weight;
             }
 
-            // Natural horizon & altitude shaping + rich HDR roll-off
-            float horizonMask = clamp(rd.y * 12.0 + 0.15, 0.0, 1.0);
-            aurCol *= horizonMask * 2.75;
-            aurDens *= horizonMask * 2.15;
-            aurCol = aurCol / (vec3(1.0) + aurCol * 0.36);
+            // Natural horizon & altitude shaping + perceptual brightness curve (vivid even at 30% slider)
+            float horizonMask = clamp(rd.y * 12.0 + 0.18, 0.0, 1.0);
+            float brightGain = pow(max(u_brightness, 0.0), 0.72);
+            aurCol *= horizonMask * 2.85 * brightGain;
+            aurDens *= horizonMask * 2.10 * brightGain;
+            aurCol = aurCol / (vec3(1.0) + aurCol * 0.34);
 
-            // 2. Subtle tilted Milky Way galactic dust & dual-scale pinpoint starfield
-            vec2 mwUV = rot2(0.36) * vec2((uv.x - 0.50) * u_aspect, (uv.y - 0.68) * 0.68);
-            float mwBand = exp(-mwUV.y * mwUV.y * 8.0);
-            float mwCloud = fbm2(mwUV * 4.0 + vec2(3.1, 1.7));
-            float mwRift = smoothstep(0.36, 0.72, fbm2(mwUV * 7.6 + vec2(9.4, 2.6)));
-            float mwGlow = mwBand * smoothstep(0.32, 0.78, mwCloud) * (1.0 - 0.58 * mwRift) * u_stars;
-            vec3 mwCol = mix(vec3(0.24, 0.36, 0.72), vec3(0.72, 0.82, 1.00), mwCloud) * mwGlow * 0.22;
+            // 2. Square screen-pixel pinpoint micro-stars (gl_FragCoord.xy guarantees 100% circular stars at any strip height!)
+            vec2 px = gl_FragCoord.xy;
+            vec2 mwCoord = rot2(0.32) * vec2((uv.x - 0.50) * u_aspect, (uv.y - 0.66) * 0.65);
+            float mwBand = exp(-mwCoord.y * mwCoord.y * 7.5);
+            float mwCloud = fbm2(mwCoord * 4.2 + vec2(3.1, 1.7));
+            float mwRift = smoothstep(0.38, 0.74, fbm2(mwCoord * 7.6 + vec2(9.4, 2.6)));
+            float mwGlow = mwBand * smoothstep(0.38, 0.82, mwCloud) * (1.0 - 0.62 * mwRift) * u_stars;
+            vec3 mwCol = mix(vec3(0.16, 0.28, 0.68), vec3(0.46, 0.64, 0.96), mwCloud) * mwGlow * 0.12;
 
-            // Fine pinpoint astrophotography micro-stars (dense along Milky Way, crisp across sky)
-            vec2 sGrid1 = uv * vec2(260.0 * u_aspect, 125.0);
-            vec2 sCell1 = floor(sGrid1);
-            vec2 sF1 = fract(sGrid1) - 0.5;
-            float sh1 = hash21(sCell1);
-            float vis1 = smoothstep(0.978, 0.998, sh1) * (0.30 + 0.70 * mwBand) * u_stars;
-            float core1 = exp(-dot(sF1, sF1) * 44.0);
-            float tw1 = 0.62 + 0.38 * sin(t * (1.4 + sh1 * 3.8) + sh1 * 47.0);
-            vec3 star1 = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.94, 0.82), fract(sh1 * 31.7)) * vis1 * core1 * tw1 * 1.15;
+            // Layer A: crisp tiny dust-band stars (14px square cells)
+            vec2 g1 = px / 14.0;
+            vec2 c1 = floor(g1);
+            vec2 f1 = fract(g1) - 0.5;
+            float sh1 = hash21(c1);
+            vec2 j1 = vec2(fract(sh1 * 17.3) - 0.5, fract(sh1 * 43.7) - 0.5) * 0.62;
+            float d1 = dot(f1 - j1, f1 - j1);
+            float vis1 = smoothstep(0.974, 0.998, sh1) * (0.28 + 0.72 * mwBand) * u_stars;
+            float core1 = exp(-d1 * 88.0);
+            float tw1 = 0.65 + 0.35 * sin(t * (1.4 + sh1 * 3.6) + sh1 * 47.0);
+            vec3 star1 = mix(vec3(0.78, 0.90, 1.0), vec3(1.0, 0.95, 0.84), fract(sh1 * 31.7)) * vis1 * core1 * tw1 * 1.15;
 
-            // Medium crisp stars
-            vec2 sGrid2 = uv * vec2(120.0 * u_aspect, 58.0);
-            vec2 sCell2 = floor(sGrid2);
-            vec2 sF2 = fract(sGrid2) - 0.5;
-            float sh2 = hash21(sCell2 + vec2(71.3, 19.7));
-            float vis2 = smoothstep(0.988, 0.9995, sh2) * u_stars;
-            float core2 = exp(-dot(sF2, sF2) * 34.0);
-            float tw2 = 0.72 + 0.28 * sin(t * (1.1 + sh2 * 2.6) + sh2 * 63.0);
-            vec3 star2 = mix(vec3(0.84, 0.93, 1.0), vec3(1.0, 0.92, 0.76), fract(sh2 * 19.3)) * vis2 * core2 * tw2 * 1.35;
+            // Layer B: sparse brighter pinpoint stars (30px square cells)
+            vec2 g2 = px / 30.0;
+            vec2 c2 = floor(g2);
+            vec2 f2 = fract(g2) - 0.5;
+            float sh2 = hash21(c2 + vec2(71.3, 19.7));
+            vec2 j2 = vec2(fract(sh2 * 23.1) - 0.5, fract(sh2 * 59.3) - 0.5) * 0.60;
+            float d2 = dot(f2 - j2, f2 - j2);
+            float vis2 = smoothstep(0.985, 0.9995, sh2) * u_stars;
+            float core2 = exp(-d2 * 110.0);
+            float tw2 = 0.74 + 0.26 * sin(t * (1.1 + sh2 * 2.4) + sh2 * 63.0);
+            vec3 star2 = mix(vec3(0.84, 0.93, 1.0), vec3(1.0, 0.92, 0.76), fract(sh2 * 19.3)) * vis2 * core2 * tw2 * 1.30;
 
             // Ultra-soft nonlinear fade at bottom & sides so curtains float seamlessly in open night sky
-            float bottomFade = pow(smoothstep(0.0, 0.50, uv.y), 1.45);
-            float sideFade = smoothstep(0.0, 0.12, uv.x) * smoothstep(1.0, 0.88, uv.x);
+            float bottomFade = pow(smoothstep(0.0, 0.42, uv.y), 1.35);
+            float sideFade = smoothstep(0.0, 0.10, uv.x) * smoothstep(1.0, 0.90, uv.x);
             float edgeMask = bottomFade * sideFade;
 
-            vec3 finalCol = (aurCol * u_brightness + mwCol + star1 + star2) * edgeMask;
-            float finalAlpha = clamp((aurDens * u_brightness + mwGlow * 0.14 + (vis1 * core1 + vis2 * core2) * 0.65) * edgeMask, 0.0, 0.88);
+            vec3 finalCol = (aurCol + mwCol + star1 + star2) * edgeMask;
+            float finalAlpha = clamp((aurDens + mwGlow * 0.08 + (vis1 * core1 + vis2 * core2) * 0.65) * edgeMask, 0.0, 0.88);
             gl_FragColor = vec4(finalCol, finalAlpha);
         }
         """
@@ -476,15 +486,17 @@ import SpriteKit
                 if near.count >= 6 { break }
             }
         }
-        guard near.count >= 2 else {
+        guard near.count >= 3 else {
             constellationNode.path = nil
             return
         }
+        // 只按最近邻顺序连成优雅星图折线，绝不画杂乱或孤立的一根粗灰棍
+        let ordered = near.sorted { $0.x < $1.x }
         let path = CGMutablePath()
-        for i in 0..<(near.count - 1) {
-            for j in (i + 1)..<near.count where hypot(near[i].x - near[j].x, near[i].y - near[j].y) < 165 {
-                path.move(to: near[i])
-                path.addLine(to: near[j])
+        for i in 0..<(ordered.count - 1) {
+            if hypot(ordered[i].x - ordered[i + 1].x, ordered[i].y - ordered[i + 1].y) < 165 {
+                path.move(to: ordered[i])
+                path.addLine(to: ordered[i + 1])
             }
         }
         constellationNode.path = path

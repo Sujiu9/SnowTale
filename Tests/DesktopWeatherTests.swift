@@ -308,6 +308,40 @@ struct DesktopWeatherTests {
             check(whiteOpaqueCount == 0, "aurora shader fallback white rectangle detected (\(whiteOpaqueCount) pixels)")
             check(glowingColorCount > 10, "aurora shader produced no colored glow (\(glowingColorCount) pixels)")
         }
+
+        // 同样验收低性能模式 + 最低光幕高度(0.10) + 低亮度(0.31) + 满星空(1.0) 的真实渲染，防止低功耗下极光丢失或星点拉伸
+        let prevSave = Cfg.saveBattery
+        let prevH = Cfg.auroraHeight
+        let prevB = Cfg.auroraBrightness
+        let prevS = Cfg.auroraStars
+        Cfg.saveBattery = true
+        Cfg.auroraHeight = 0.10
+        Cfg.auroraBrightness = 0.31
+        Cfg.auroraStars = 1.0
+        for _ in 0..<8 {
+            world.t += 1.0 / 30
+            aurora.step(in: world, dt: 1.0 / 30)
+        }
+        if let renderedLP = host.texture(from: world) {
+            let repLP = NSBitmapImageRep(cgImage: renderedLP.cgImage())
+            if let png = repLP.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: "/tmp/SnowTaleAuroraQA_LowPower.png"))
+            }
+            var lpGlow = 0
+            for sy in stride(from: 10, to: repLP.pixelsHigh / 3, by: 12) {
+                for sx in stride(from: 40, to: repLP.pixelsWide - 40, by: 24) {
+                    guard let c = repLP.colorAt(x: sx, y: sy)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.alphaComponent > 0.05 && (c.greenComponent > c.redComponent + 0.05 || c.blueComponent > c.redComponent + 0.05) {
+                        lpGlow += 1
+                    }
+                }
+            }
+            check(lpGlow > 6, "low-power compact aurora produced no visible glow (\(lpGlow) samples)")
+        }
+        Cfg.saveBattery = prevSave
+        Cfg.auroraHeight = prevH
+        Cfg.auroraBrightness = prevB
+        Cfg.auroraStars = prevS
         check(world.umbrellaWalkers.count == Cfg.rainUmbrellaCount, "aurora companions count mismatch")
         Cfg.auroraBuddies = false
         world.syncUmbrellaWalkersCount()
