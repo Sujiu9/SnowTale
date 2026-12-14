@@ -252,7 +252,7 @@ import SpriteKit
 
     @objc func toggleAllowScreenCaptureAction() {
         Cfg.allowScreenCapture.toggle()
-        for overlay in overlays { overlay.window.sharingType = Cfg.allowScreenCapture ? .readOnly : .none }
+        for overlay in overlays { overlay.setSharingType(Cfg.allowScreenCapture ? .readOnly : .none) }
     }
 
     func refreshStatusTitle() {

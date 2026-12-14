@@ -446,7 +446,21 @@ struct DesktopWeatherTests {
         check(world.umbrellaWalkers.isEmpty, "disabling aurora buddies did not hide walkers")
 
         host.presentScene(nil)
-        check(aurora.root.parent == nil && aurora.activeMeteors.isEmpty, "aurora did not clean up on detach")
+        check(aurora.root.parent == nil && aurora.skyRoot.parent == nil && aurora.activeMeteors.isEmpty,
+              "aurora did not clean up both foreground and sky layers on detach")
+
+        // 11. 双层分离模式验收：当提供桌面壁纸层 backdropRoot 时，天空层挂在壁纸层且前景暗幕隐藏，卸载时双层全清
+        let backdropScene = SKScene(size: CGSize(width: 1440, height: 900))
+        let dualWorld = DesktopWorld(size: CGSize(width: 1440, height: 900))
+        dualWorld.backdropRoot = backdropScene
+        host.presentScene(dualWorld)
+        guard let dualAurora = dualWorld.auroraLayer else { check(false, "dual-layer aurora missing"); return }
+        check(dualAurora.skyRoot.parent === backdropScene, "aurora skyRoot did not mount into wallpaper backdrop")
+        check(dualAurora.root.parent === dualWorld.world, "aurora foreground root did not mount into foreground world")
+        check(dualWorld.nightSky.isHidden, "foreground nightSky should stay hidden when wallpaper backdrop is active")
+        host.presentScene(nil)
+        check(dualAurora.skyRoot.parent == nil && dualAurora.root.parent == nil,
+              "dual-layer aurora leaked nodes after detach")
     }
 
     static func checkCompanionMind() {

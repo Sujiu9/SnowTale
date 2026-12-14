@@ -604,7 +604,7 @@ extension AppDelegate {
     func toggleSaveBattery() {
         Cfg.saveBattery.toggle()
         settings.refreshBattery()
-        for overlay in overlays { overlay.view.preferredFramesPerSecond = targetFrameRate() }
+        for overlay in overlays { overlay.setPreferredFPS(targetFrameRate()) }
         if Cfg.saveBattery {
             scenes.forEach { $0.trimFlakesToTarget() }
         }

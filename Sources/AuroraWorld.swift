@@ -40,6 +40,8 @@ import SpriteKit
     }
 
     let root = SKNode()
+    let skyRoot = SKNode()
+    private let polarBackdropNode = SKSpriteNode()
     private let milkyWayNode = SKSpriteNode()
     private let curtainNode = SKSpriteNode()
     private var curtainShader: SKShader?
@@ -95,11 +97,25 @@ import SpriteKit
     private(set) var idleBoost: CGFloat = 0
 
     func install(in world: DesktopWorld) {
+        // 前景层仅承载流星与星尘（以及小精灵）；天空背景层（极夜底色、星河、极光幕、繁星、弯月、星鲸）
+        // 挂载到桌面壁纸层 backdropRoot（位于所有软件窗口与菜单栏之后），彻底不干扰应用背景色。
         root.zPosition = -2.5
         if root.parent == nil { world.world.addChild(root) }
 
+        skyRoot.zPosition = -3.0
+        let skyHost = world.backdropRoot ?? world.world
+        if skyRoot.parent !== skyHost {
+            skyRoot.removeFromParent()
+            skyHost.addChild(skyRoot)
+        }
+
         starTex = Self.makeStarTexture()
         meteorTex = Self.makeMeteorTexture()
+
+        polarBackdropNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+        polarBackdropNode.zPosition = 0.0
+        polarBackdropNode.blendMode = .alpha
+        polarBackdropNode.isHidden = (world.backdropRoot == nil)
 
         milkyWayNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
         milkyWayNode.zPosition = 0.05
@@ -126,22 +142,25 @@ import SpriteKit
         meteorLayer.zPosition = 1.4
         dustLayer.zPosition = 1.6
 
-        if milkyWayNode.parent == nil { root.addChild(milkyWayNode) }
-        if curtainNode.parent == nil { root.addChild(curtainNode) }
-        if starLayer.parent == nil { root.addChild(starLayer) }
-        if constellationNode.parent == nil { root.addChild(constellationNode) }
-        if moonNode.parent == nil { root.addChild(moonNode) }
-        if whaleRoot.parent == nil { root.addChild(whaleRoot) }
+        if polarBackdropNode.parent == nil { skyRoot.addChild(polarBackdropNode) }
+        if milkyWayNode.parent == nil { skyRoot.addChild(milkyWayNode) }
+        if curtainNode.parent == nil { skyRoot.addChild(curtainNode) }
+        if starLayer.parent == nil { skyRoot.addChild(starLayer) }
+        if constellationNode.parent == nil { skyRoot.addChild(constellationNode) }
+        if moonNode.parent == nil { skyRoot.addChild(moonNode) }
+        if whaleRoot.parent == nil { skyRoot.addChild(whaleRoot) }
         if meteorLayer.parent == nil { root.addChild(meteorLayer) }
         if dustLayer.parent == nil { root.addChild(dustLayer) }
 
         world.preparePrecipitation(theme)
+        world.layoutNightSky()
         resize(in: world)
     }
 
     func resize(in world: DesktopWorld) {
         let size = world.size
         guard size.width > 10, size.height > 10 else { return }
+        layoutPolarBackdrop(size: size, hasBackdrop: world.backdropRoot != nil)
         layoutMilkyWay(size: size)
         layoutCurtain(size: size)
         rebuildStars(size: size)
@@ -232,6 +251,7 @@ import SpriteKit
         stars.removeAll()
         starLayer.removeAllChildren()
         companionReactCooldown.removeAll()
+        skyRoot.removeFromParent()
         root.removeFromParent()
     }
 
@@ -521,6 +541,29 @@ import SpriteKit
         curtainNode.anchorPoint = CGPoint(x: 0.5, y: 1.0)
         curtainNode.zPosition = 0.12
         curtainNode.blendMode = .add
+    }
+
+    /// 桌面壁纸层专属的深邃极夜天幕底色（仅挂载在壁纸层时显示，让亮色壁纸顶部也能自然过渡成高对比深空，不触碰任何软件窗口）
+    private func layoutPolarBackdrop(size: CGSize, hasBackdrop: Bool) {
+        polarBackdropNode.isHidden = !hasBackdrop
+        guard hasBackdrop else { return }
+        let bandH = max(260, size.height * 0.62)
+        if polarBackdropNode.texture == nil {
+            let img = NSImage(size: NSSize(width: 8, height: 256), flipped: false) { r in
+                guard let ctx = NSGraphicsContext.current?.cgContext,
+                      let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                        CGColor(red: 0.02, green: 0.04, blue: 0.11, alpha: 0.00),
+                        CGColor(red: 0.02, green: 0.04, blue: 0.12, alpha: 0.34),
+                        CGColor(red: 0.02, green: 0.05, blue: 0.14, alpha: 0.66),
+                        CGColor(red: 0.01, green: 0.03, blue: 0.09, alpha: 0.78),
+                      ] as CFArray, locations: [0.0, 0.38, 0.74, 1.0]) else { return false }
+                ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: r.height), options: [])
+                return true
+            }
+            polarBackdropNode.texture = SKTexture(image: img)
+        }
+        polarBackdropNode.size = CGSize(width: size.width, height: bandH)
+        polarBackdropNode.position = CGPoint(x: size.width * 0.5, y: size.height)
     }
 
     private func layoutMilkyWay(size: CGSize) {
