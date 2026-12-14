@@ -14,6 +14,7 @@ extension AmbientTheme {
         switch self {
         case .winter: return WinterWeather()
         case .rain: return RainWeather()
+        case .aurora: return AuroraWeather()
         }
     }
 }

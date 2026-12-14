@@ -322,7 +322,7 @@ extension AppDelegate {
     func handleCol3Toggle() {
         if Cfg.ambientTheme.isWinter {
             toggleAutoClear()
-        } else {
+        } else if Cfg.ambientTheme.isRain {
             toggleRainUmbrellas()
         }
     }
@@ -330,7 +330,7 @@ extension AppDelegate {
     func handleCol3Action() {
         if Cfg.ambientTheme.isWinter {
             sweepNow()
-        } else {
+        } else if Cfg.ambientTheme.isRain {
             spawnExtraUmbrellaNow()
         }
     }
@@ -338,7 +338,7 @@ extension AppDelegate {
     func handleCol4Toggle() {
         if Cfg.ambientTheme.isWinter {
             toggleSnowballs()
-        } else {
+        } else if Cfg.ambientTheme.isRain {
             toggleRainIdleFlood()
         }
     }
@@ -346,7 +346,7 @@ extension AppDelegate {
     func handleCol4Action() {
         if Cfg.ambientTheme.isWinter {
             buildSnowmanNow()
-        } else {
+        } else if Cfg.ambientTheme.isRain {
             toggleRainFloodPreview()
         }
     }
@@ -373,15 +373,24 @@ extension AppDelegate {
     }
 
     func shakeItOffNow() {
+        guard !Cfg.ambientTheme.isAurora else { return }
         for scene in scenes where !scene.isPaused {
             if Cfg.ambientTheme.isRain { scene.shakeRainOff() } else { scene.shakeItOff() }
         }
     }
 
     func snowBurstNow() {
+        guard !Cfg.ambientTheme.isAurora else { return }
         for scene in scenes where !scene.isPaused {
             if Cfg.ambientTheme.isRain { scene.triggerRainDownpour() } else { scene.snowBurst() }
         }
+    }
+
+    // MARK: - 极夜星河
+
+    @objc func triggerMeteorShower() {
+        guard Cfg.ambientTheme.isAurora else { return }
+        scenes.forEach { $0.shower() }
     }
 
     // MARK: - 雨日场景

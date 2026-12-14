@@ -27,7 +27,7 @@ extension DesktopWorld {
     }
 
     func stepUmbrellaWalkers(_ dt: CGFloat, waterLevel: CGFloat) {
-        guard Cfg.rainUmbrellaEnabled && !hiddenForFullscreen else { return }
+        guard walkersEnabledForCurrentWorld && !hiddenForFullscreen else { return }
         let mouse = localMouse
         let dock = rainDock
         if let dock { inviteToDock(dock) }

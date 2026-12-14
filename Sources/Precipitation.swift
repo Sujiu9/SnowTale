@@ -6,7 +6,7 @@ extension DesktopWorld {
     func syncWorldVisibility() {
         let isW = Cfg.ambientTheme.isWinter && !hasFullscreenApp
         // 全屏避让由桌面覆盖层负责隐藏和暂停，切换空间时保留原有阵容。
-        let isR = Cfg.ambientTheme.isRain
+        let showsWalkers = Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora
 
         if !isW {
             garlandRoot.isHidden = true
@@ -47,11 +47,13 @@ extension DesktopWorld {
             syncTreeTargets()
         }
 
-        rainWorldRoot.isHidden = !isR
-        if isR {
+        rainWorldRoot.isHidden = !showsWalkers
+        if showsWalkers {
+            if rainWorldRoot.parent == nil { world.addChild(rainWorldRoot) }
             syncUmbrellaWalkersCount()
-        } else {
-            clearRainEntities()
+        }
+        if !Cfg.ambientTheme.isRain {
+            clearRainEntities(keepWalkers: Cfg.ambientTheme.isAurora)
         }
 
     }
@@ -77,10 +79,10 @@ extension DesktopWorld {
         if let g = ground {
             g.applyTheme(theme)
             g.updateMaxH(Cfg.groundPileMax)
-            g.body.isHidden = hasFullscreenApp || theme.isRain
-            g.shade.isHidden = hasFullscreenApp || theme.isRain
-            g.rim.isHidden = hasFullscreenApp || theme.isRain
-            if theme.isRain { g.clear() }
+            g.body.isHidden = hasFullscreenApp || !theme.isWinter
+            g.shade.isHidden = hasFullscreenApp || !theme.isWinter
+            g.rim.isHidden = hasFullscreenApp || !theme.isWinter
+            if !theme.isWinter { g.clear() }
             g.dirty = true; g.redraw()
         }
 

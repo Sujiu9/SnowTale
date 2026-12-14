@@ -94,21 +94,39 @@ extension Cfg {
     @AmbientPreference("st_focus_fade") static var focusAutoFade = false
     @AmbientPreference("st_winter_display", resetIfMissing: true) static var winterDisplayMode: WeatherDisplayMode = .primary
     @AmbientPreference("st_rain_display", resetIfMissing: true) static var rainDisplayMode: WeatherDisplayMode = .primary
+    @AmbientPreference("st_aurora_display", resetIfMissing: true) static var auroraDisplayMode: WeatherDisplayMode = .primary
 
     static var displayMode: WeatherDisplayMode {
         get {
             switch ambientTheme {
             case .winter: return winterDisplayMode
             case .rain: return rainDisplayMode
+            case .aurora: return auroraDisplayMode
             }
         }
         set {
             switch ambientTheme {
             case .winter: winterDisplayMode = newValue
             case .rain: rainDisplayMode = newValue
+            case .aurora: auroraDisplayMode = newValue
             }
         }
     }
+
+    static let auroraHeightRange: ClosedRange<CGFloat> = 0.1...1
+    static let auroraSpeedRange: ClosedRange<CGFloat> = 0.1...3
+    static let auroraMeteorRange: ClosedRange<CGFloat> = 0...3
+    @AmbientPreference("st_aurora_brightness", range: 0...1) static var auroraBrightness: CGFloat = 0.7
+    @AmbientPreference("st_aurora_height", range: auroraHeightRange) static var auroraHeight: CGFloat = 0.4
+    @AmbientPreference("st_aurora_speed", range: auroraSpeedRange) static var auroraSpeed: CGFloat = 1
+    @AmbientPreference("st_aurora_palette", normalize: { (0...4).contains($0) ? $0 : 0 }) static var auroraPalette: Int = 0
+    @AmbientPreference("st_aurora_stars", range: 0...1) static var auroraStars: CGFloat = 0.5
+    @AmbientPreference("st_aurora_meteor_rate", range: auroraMeteorRange) static var auroraMeteorRate: CGFloat = 1
+    @AmbientPreference("st_aurora_idle") static var auroraIdle = true
+    @AmbientPreference("st_aurora_trails") static var auroraTrails = false
+    @AmbientPreference("st_aurora_moon") static var auroraMoon = true
+    @AmbientPreference("st_aurora_whale") static var auroraWhale = true
+    @AmbientPreference("st_aurora_buddies") static var auroraBuddies = true
 
     @AmbientPreference("st_rain_umbrella_on") static var rainUmbrellaEnabled = true
     @AmbientPreference("st_rain_umbrella_cnt", normalize: { max(0, min(Cfg.rainBuddyLimit, $0)) })
@@ -153,7 +171,9 @@ extension Cfg {
 
     // 仅在启动、显式重载与保存时遍历；新增持久化字段时在这里注册一次。
     private static let ambientPreferences: [AmbientPreferenceEntry] = [
-        _ambientTheme, _focusAutoFade, _winterDisplayMode, _rainDisplayMode,
+        _ambientTheme, _focusAutoFade, _winterDisplayMode, _rainDisplayMode, _auroraDisplayMode,
+        _auroraBrightness, _auroraHeight, _auroraSpeed, _auroraPalette, _auroraStars, _auroraMeteorRate,
+        _auroraIdle, _auroraTrails, _auroraMoon, _auroraWhale, _auroraBuddies,
         _rainUmbrellaEnabled, _rainUmbrellaCount, _rainBuddyPack, _rainBuddySfxEnabled, _rainBuddyDockEnabled,
         _rainIdleFloodEnabled, _rainIdleFloodSeconds, _rainFloodPercent, _tideLifeEnabled,
         _rainLightningEnabled, _rainAudioEnabled, _rainAudioVolume, _rainFallSpeed,

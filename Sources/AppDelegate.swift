@@ -133,7 +133,7 @@ import SpriteKit
     }
 
     @objc func checkIdleScreensaver() {
-        guard !suspended, Cfg.screensaverIdleSeconds > 0, !auroraSaver.isActive else { return }
+        guard !Cfg.ambientTheme.isAurora, !suspended, Cfg.screensaverIdleSeconds > 0, !auroraSaver.isActive else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         if idle >= Double(Cfg.screensaverIdleSeconds) {
             closeSettings()
@@ -206,10 +206,16 @@ import SpriteKit
         captureItem.target = self
         menu.addItem(captureItem)
 
-        let sfxItem = NSMenuItem(title: "🔔 雨日小精灵音效", action: #selector(toggleRainBuddySfx), keyEquivalent: "")
-        sfxItem.target = self
-        sfxItem.state = Cfg.rainBuddySfxEnabled ? .on : .off
-        menu.addItem(sfxItem)
+        if Cfg.ambientTheme.isRain {
+            let sfxItem = NSMenuItem(title: "🔔 雨日小精灵音效", action: #selector(toggleRainBuddySfx), keyEquivalent: "")
+            sfxItem.target = self
+            sfxItem.state = Cfg.rainBuddySfxEnabled ? .on : .off
+            menu.addItem(sfxItem)
+        } else if Cfg.ambientTheme.isAurora {
+            let shower = NSMenuItem(title: "🌠 召唤流星雨", action: #selector(triggerMeteorShower), keyEquivalent: "")
+            shower.target = self
+            menu.addItem(shower)
+        }
 
         menu.addItem(.separator())
         for theme in AmbientTheme.allCases {
@@ -249,9 +255,11 @@ import SpriteKit
     }
 
     func refreshStatusTitle() {
-        let spinning = !stopRequested && !hiddenForFullscreen
-        statusIconView?.setSymbol(Cfg.ambientTheme.sfSymbol)
-        statusIconView?.setSpinning(spinning && Cfg.ambientTheme == .winter, dimmed: stopRequested)
+        let theme = Cfg.ambientTheme
+        let state = stopRequested ? "已暂停" : (hiddenForFullscreen ? "全屏暂停中" : theme.statusVerb)
+        statusItem?.button?.toolTip = "\(theme.title) · \(state)"
+        statusIconView?.setSymbol(theme.sfSymbol)
+        statusIconView?.setSpinning(theme.isWinter && !stopRequested && !hiddenForFullscreen, dimmed: stopRequested)
     }
 
     @objc func togglePause() {

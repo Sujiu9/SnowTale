@@ -511,7 +511,7 @@ extension DesktopWorld {
 
     // MARK: - 雨日核心物理：弹跳水珠 + 窗侧流淌水线 + 雨天伙伴 + 涨水与小鱼 + 闪电远雷
 
-    func clearRainEntities() {
+    func clearRainEntities(keepWalkers: Bool = false) {
         for tr in edgeTrickles {
             tr.node.isHidden = true
             tr.trail.isHidden = true
@@ -529,7 +529,9 @@ extension DesktopWorld {
         }
         activeRipples.removeAll()
         activeSplashes = 0
-        for u in umbrellaWalkers { removeCompanion(u) }
+        if !keepWalkers {
+            for u in umbrellaWalkers { removeCompanion(u) }
+        }
         rainFlood?.life.clear()
         windowWetness.removeAll()
         rainFlood?.previewFloodActive = false

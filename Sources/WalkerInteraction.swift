@@ -4,10 +4,16 @@ import SpriteKit
 extension DesktopWorld {
     // MARK: - 雨天伙伴生成与交互
 
+    var walkersEnabledForCurrentWorld: Bool {
+        if Cfg.ambientTheme.isRain { return Cfg.rainUmbrellaEnabled }
+        if Cfg.ambientTheme.isAurora { return Cfg.auroraBuddies }
+        return false
+    }
+
     func syncUmbrellaWalkersCount() {
-        guard Cfg.ambientTheme.isRain else { return }
+        guard Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora else { return }
         let selection = companions.assigned ?? CompanionRoster.rainSelection
-        syncCompanions(selection, enabled: Cfg.rainUmbrellaEnabled)
+        syncCompanions(selection, enabled: walkersEnabledForCurrentWorld)
     }
 
     func spawnUmbrellaWalker(kind: RainSpecies, slots: Int) {
@@ -28,7 +34,7 @@ extension DesktopWorld {
     }
 
     func umbrellaAt(_ m: CGPoint) -> UmbrellaWalker? {
-        guard Cfg.ambientTheme.isRain && Cfg.rainUmbrellaEnabled else { return nil }
+        guard walkersEnabledForCurrentWorld else { return nil }
         return umbrellaWalkers.lazy.filter {
             !$0.root.isHidden && abs(m.x - $0.x) < 30 && abs(m.y - ($0.y + $0.body.position.y + 29)) <= 35
         }.min {

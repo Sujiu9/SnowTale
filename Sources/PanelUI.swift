@@ -94,6 +94,17 @@ final class PanelBackdropView: NSView {
                 NSColor(calibratedRed: 0.14, green: 0.44, blue: 0.72, alpha: 0.10).cgColor,
                 NSColor.clear.cgColor,
             ]
+        case .aurora:
+            grad.colors = [
+                NSColor(calibratedRed: 0.05, green: 0.13, blue: 0.22, alpha: 0.98).cgColor,
+                NSColor(calibratedRed: 0.12, green: 0.08, blue: 0.26, alpha: 0.98).cgColor,
+                NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.14, alpha: 0.98).cgColor,
+            ]
+            glowTop.colors = [
+                theme.accentColor.withAlphaComponent(0.26).cgColor,
+                PanelTheme.accentViolet.withAlphaComponent(0.12).cgColor,
+                NSColor.clear.cgColor,
+            ]
         }
         CATransaction.commit()
     }
@@ -487,6 +498,7 @@ class TapView: NSView {
 final class PanelSnowOverlayView: NSView {
     private let specksLayer = CALayer()
     private let emitter = CAEmitterLayer()
+    private var tint = NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.52)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -536,9 +548,11 @@ final class PanelSnowOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func applyTheme(_ theme: AmbientTheme) {
-        let tint: NSColor = theme.isWinter
-            ? NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.52)
-            : NSColor(calibratedRed: 0.62, green: 0.88, blue: 1.00, alpha: 0.46)
+        switch theme {
+        case .winter: tint = NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.52)
+        case .rain: tint = NSColor(calibratedRed: 0.62, green: 0.88, blue: 1.00, alpha: 0.46)
+        case .aurora: tint = theme.accentColor
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let subs = specksLayer.sublayers {
@@ -547,7 +561,8 @@ final class PanelSnowOverlayView: NSView {
                 d.backgroundColor = tint.withAlphaComponent(a).cgColor
             }
         }
-        if let dot = PanelTheme.dotCG {
+        emitter.isHidden = theme.isAurora
+        if !theme.isAurora, let dot = PanelTheme.dotCG {
             let cell = CAEmitterCell()
             cell.contents = dot
             cell.birthRate = 8.0
@@ -589,7 +604,7 @@ final class PanelSnowOverlayView: NSView {
                 let sz: CGFloat = i.isMultiple(of: 5) ? (2.6 + nextRand() * 1.4) : (1.1 + nextRand() * 1.2)
                 let a: CGFloat = i.isMultiple(of: 5) ? (0.34 + nextRand() * 0.28) : (0.16 + nextRand() * 0.24)
                 let d = CALayer()
-                d.backgroundColor = NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: a).cgColor
+                d.backgroundColor = tint.withAlphaComponent(a).cgColor
                 d.cornerRadius = sz * 0.5
                 d.frame = CGRect(x: bounds.width * fx, y: bounds.height * fy, width: sz, height: sz)
                 specksLayer.addSublayer(d)

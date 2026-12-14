@@ -5,6 +5,11 @@ import SpriteKit
 
 final class DesktopWorld: SKScene {
     private(set) var activeWeather: (any WeatherLayer)?
+    var auroraLayer: AuroraWeather? { activeWeather as? AuroraWeather }
+
+    func shower() {
+        auroraLayer?.triggerShower(in: self)
+    }
 
     enum CleanupSurface {
         case ground
@@ -616,7 +621,7 @@ final class DesktopWorld: SKScene {
         }
         let m = localMouse
         let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(NSEvent.mouseLocation) ?? false
-        if Cfg.ambientTheme.isRain {
+        if Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora {
             let capture = draggedUmbrella != nil || (!overPanel && umbrellaAt(m) != nil)
             if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
             return
@@ -656,7 +661,7 @@ final class DesktopWorld: SKScene {
 
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
-        if Cfg.ambientTheme.isRain {
+        if Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora {
             if let u = umbrellaAt(m) { beginCompanionDrag(u, at: m) }
             return
         }

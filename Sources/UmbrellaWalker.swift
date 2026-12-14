@@ -526,7 +526,7 @@ import SpriteKit
     var pauseTimer: CGFloat = 0
     var spinBoost: CGFloat = 0
     var behavior: Behavior = .walk
-    var onWaterSurface: Bool { !onDock && windowPile == nil }
+    var onWaterSurface: Bool { Cfg.ambientTheme.isRain && !onDock && windowPile == nil }
     var isFrontWave: Bool {
         if case .waveAtYou = behavior { return !isQuadruped }
         return false

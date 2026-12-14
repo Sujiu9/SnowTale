@@ -76,7 +76,7 @@ extension AppDelegate {
             guard let id = overlay.displayID, let old = previous.first(where: { $0.displayID == id }) else { continue }
             overlay.scene.restorePlacedCompanions(from: old.scene)
         }
-        if Cfg.ambientTheme.isRain { distributeWalkers(initial: true) }
+        if Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora { distributeWalkers(initial: true) }
         for overlay in overlays {
             let scene = overlay.scene
             scene.destinationAt = { [weak self] point in
@@ -109,9 +109,10 @@ extension AppDelegate {
 
     // 总数和阵容属于整个桌面。各场景保留分到的角色，即使临时进入全屏也不会重复生成。
     func distributeWalkers(initial: Bool = false) {
-        guard Cfg.ambientTheme.isRain else { return }
+        guard Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora else { return }
+        let enabled = Cfg.ambientTheme.isRain ? Cfg.rainUmbrellaEnabled : Cfg.auroraBuddies
         CompanionRoster.distribute(CompanionRoster.rainSelection, across: scenes,
-                                   enabled: Cfg.rainUmbrellaEnabled, initial: initial)
+                                   enabled: enabled, initial: initial)
     }
 
     func syncRainAudio() {

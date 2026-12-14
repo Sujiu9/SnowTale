@@ -5,6 +5,7 @@ import Cocoa
     static let width: CGFloat = 538
     let winter = WinterSettingsSection()
     let rain = RainSettingsSection()
+    let aurora = AuroraSettingsSection()
 
     private var statusBadgeLabel: NSTextField?
     private var statusDot: NSView?
@@ -32,7 +33,7 @@ import Cocoa
     private var loginPill: PillButton?
     private var saverIdlePill: PillButton?
 
-    // 可扩展桌面世界与雨日童话控件
+    // 桌面世界与雨雪共用控件
     private var panelBackdrop: PanelBackdropView?
     private var panelSnowOverlay: PanelSnowOverlayView?
     private var heroTitleLabel: NSTextField?
@@ -40,6 +41,7 @@ import Cocoa
     private var themePills: [(AmbientTheme, PillButton)] = []
     private var focusFadePill: PillButton?
 
+    private var weatherCardView: NSView?
     private var driftRowView: NSView?
     private var rainSpeedRowView: NSView?
     private var saverBtnView: NSView?
@@ -120,7 +122,7 @@ import Cocoa
     }
 
     private func addColumns(to root: NSStackView, app: AppDelegate) {
-        // 3. 双栏主体（左 248pt：圣诞八音盒 + 圣诞派对伙伴；右 253pt：天气微调 + 铲雪车 + 彩灯全屏）
+        // 3. 三个世界复用同一组双栏，极夜用独立卡片替换雨雪控件。
         let columns = NSStackView()
         columns.orientation = .horizontal
         columns.alignment = .top
@@ -152,6 +154,7 @@ import Cocoa
         addWeatherCard(to: rightCol, app: app)
         winter.addPlowCard(to: rightCol, app: app)
         winter.addGarlandCard(to: rightCol, app: app)
+        aurora.addCards(left: leftCol, right: rightCol, app: app) { addDisplayRow(to: $0, app: app) }
 
         columns.addArrangedSubview(leftCol)
         columns.addArrangedSubview(rightCol)
@@ -251,14 +254,14 @@ import Cocoa
     }
 
     private func addWorldBar(to root: NSStackView, app: AppDelegate) {
-        // 1B. 可扩展桌面世界切换条（冬日童话 / 雨日童话）+ 专注淡出开关
+        // 1B. 桌面世界切换条与通用开关
         let worldBarCard = CardView(radius: 12,
                                     bg: NSColor(calibratedRed: 0.12, green: 0.16, blue: 0.30, alpha: 0.84),
                                     border: PanelTheme.accentCyan.withAlphaComponent(0.24))
         let worldRow = NSStackView()
         worldRow.orientation = .horizontal
         worldRow.alignment = .centerY
-        worldRow.spacing = 6
+        worldRow.spacing = 5
         worldRow.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
         worldRow.translatesAutoresizingMaskIntoConstraints = false
         worldBarCard.addSubview(worldRow)
@@ -278,7 +281,7 @@ import Cocoa
             let p = PillButton(title: "\(theme.emoji) \(theme.title)", size: 10.5, weight: .semibold,
                                bg: NSColor(calibratedWhite: 1, alpha: 0.06),
                                activeBg: theme.accentColor.withAlphaComponent(0.38),
-                               showDot: true, radius: 10, height: 24)
+                               radius: 10, height: 24, padX: 7)
             p.onTap = { [weak app] in app?.selectAmbientTheme(theme) }
             worldRow.addArrangedSubview(p)
             themePills.append((theme, p))
@@ -291,7 +294,7 @@ import Cocoa
         let fsAvoidBtn = PillButton(title: "🎬 全屏避让", size: 9.8, weight: .medium,
                                     bg: NSColor(calibratedWhite: 1, alpha: 0.05),
                                     activeBg: PanelTheme.accentCyan.withAlphaComponent(0.36),
-                                    showDot: true, radius: 9.5, height: 23)
+                                    showDot: true, radius: 9.5, height: 23, padX: 6)
         fsAvoidBtn.toolTip = "开启后，全屏看视频或演示时自动隐藏并暂停渲染"
         fsAvoidBtn.onTap = { [weak app] in app?.toggleShowOverFullscreen() }
         fullscreenAvoidPill = fsAvoidBtn
@@ -300,7 +303,7 @@ import Cocoa
         let ffBtn = PillButton(title: "🧘 专注淡出", size: 9.8, weight: .medium,
                                bg: NSColor(calibratedWhite: 1, alpha: 0.05),
                                activeBg: PanelTheme.accentMint.withAlphaComponent(0.36),
-                               showDot: true, radius: 9.5, height: 23)
+                               showDot: true, radius: 9.5, height: 23, padX: 6)
         ffBtn.toolTip = "开启后，敲键盘打字时自动淡出，停手 2.8 秒后恢复"
         ffBtn.onTap = { [weak app] in app?.toggleFocusAutoFade() }
         focusFadePill = ffBtn
@@ -321,7 +324,7 @@ import Cocoa
                                   bg: NSColor(calibratedWhite: 1, alpha: 0.06),
                                   activeBg: PanelTheme.accentCyan.withAlphaComponent(0.36),
                                   radius: 7, height: 20, padX: 8)
-            pill.toolTip = mode == .all ? "伙伴总数不变，可按住伙伴拖到另一块屏幕" : "雨雪分别记忆，只有一块屏幕时自动使用主屏"
+            pill.toolTip = mode == .all ? "伙伴总数不变，可按住伙伴拖到另一块屏幕" : "各世界分别记忆，只有一块屏幕时自动使用主屏"
             pill.onTap = { [weak app] in
                 guard let app, Cfg.displayMode != mode else { return }
                 Cfg.displayMode = mode
@@ -337,6 +340,7 @@ import Cocoa
 
     private func addWeatherCard(to rightCol: NSStackView, app: AppDelegate) {
         let weatherCard = CardView()
+        weatherCardView = weatherCard
         let weatherStack = NSStackView()
         weatherStack.orientation = .vertical
         weatherStack.alignment = .leading
@@ -500,7 +504,7 @@ import Cocoa
 
     func refreshSettingsView(for app: AppDelegate) {
         refreshAmbientUI(for: app)
-        winter.refresh()
+        if Cfg.ambientTheme.isWinter { winter.refresh() }
         refreshDockStatus(for: app)
         refreshBattery()
         setLoginSelected(app.loginEnabled())
@@ -521,10 +525,21 @@ import Cocoa
         for (mode, pill) in displayPills { pill.isSelectedState = mode == Cfg.displayMode }
         focusFadePill?.isSelectedState = Cfg.focusAutoFade
         refreshFullscreen()
-        refreshWeather(for: theme)
+        weatherCardView?.isHidden = theme.isAurora
+        if !theme.isAurora { refreshWeather(for: theme) }
         winter.setVisible(theme.isWinter)
         rain.setVisible(theme.isRain)
-        rain.refresh(previewActive: app.overlays.first?.scene.isFloodPreviewActive == true)
+        if theme.isRain { rain.refresh(previewActive: app.overlays.first?.scene.isFloodPreviewActive == true) }
+        aurora.setVisible(theme.isAurora)
+
+        let needDockAX = !theme.isAurora && app.overlays.first?.scene.needsDockTracking == true
+        axPill?.isHidden = !needDockAX
+        tipLabel?.isHidden = needDockAX
+        switch theme {
+        case .winter: tipLabel?.stringValue = "拖动雪球叠三层可成雪人 · 点击小狗互动"
+        case .rain: tipLabel?.stringValue = "点击雨天伙伴打招呼，拖动可放飞"
+        case .aurora: tipLabel?.stringValue = "关闭自动流星后，仍可手动召唤流星雨"
+        }
     }
 
     private func refreshStatus(for app: AppDelegate) {
@@ -545,11 +560,8 @@ import Cocoa
     }
 
     private func refreshDockStatus(for app: AppDelegate) {
-        guard let scene = app.overlays.first?.scene else { return }
+        guard axPill?.isHidden == false, let scene = app.overlays.first?.scene else { return }
         let trusted = scene.dockTracker.refreshTrust()
-        let needDockAX = scene.needsDockTracking
-        axPill?.isHidden = !needDockAX
-        tipLabel?.isHidden = needDockAX
         if trusted || !app.scenes.contains(where: { $0.dockIsEstimated }) {
             axPill?.setTitle("✅ 精确贴合 Dock 已开启")
             axPill?.setTextColor(PanelTheme.titleText)

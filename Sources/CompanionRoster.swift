@@ -122,7 +122,7 @@ extension DesktopWorld {
         for pet in old.companions.candidates where pet.manuallyPlaced {
             switch pet.species {
             case .winter: guard Cfg.ambientTheme.isWinter else { continue }
-            case .rain: guard Cfg.ambientTheme.isRain else { continue }
+            case .rain: guard Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora else { continue }
             }
             if let b = pet as? SnowBuddy {
                 b.ladderNode?.removeFromParent()
