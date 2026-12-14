@@ -98,9 +98,9 @@ import SpriteKit
         constellationNode.blendMode = .add
 
         moonNode.zPosition = 0.6
-        moonNode.blendMode = .alpha
+        moonNode.blendMode = .add
         moonNode.texture = Self.makeMoonTexture(phase: Self.lunarPhase())
-        moonNode.size = CGSize(width: 78, height: 78)
+        moonNode.size = CGSize(width: 64, height: 64)
 
         whaleRoot.zPosition = 0.8
         setupWhale()
@@ -125,8 +125,8 @@ import SpriteKit
         guard size.width > 10, size.height > 10 else { return }
         layoutCurtain(size: size)
         rebuildStars(size: size)
-        moonNode.position = CGPoint(x: size.width - max(96, size.width * 0.11),
-                                    y: size.height - max(84, size.height * 0.12))
+        moonNode.position = CGPoint(x: size.width - max(84, size.width * 0.09),
+                                    y: size.height - max(58, size.height * 0.078))
     }
 
     func step(in world: DesktopWorld, dt: CGFloat) {
@@ -230,7 +230,7 @@ import SpriteKit
 
     private func setupCurtain(in world: DesktopWorld) {
         guard curtainShader == nil else { return }
-        // Pure ASCII GLSL ES 1.00 for Apple Silicon / Intel SpriteKit Metal translator.
+        // Pure ASCII GLSL ES 1.00: Crisp pleated-silk Arctic aurora curtains streaming into the top sky.
         let src = """
         float hash11(float p) {
             p = fract(p * 0.1031);
@@ -238,7 +238,7 @@ import SpriteKit
             p *= p + p;
             return fract(p);
         }
-        float vnoise(float x) {
+        float noise1(float x) {
             float i = floor(x);
             float f = fract(x);
             float u = f * f * (3.0 - 2.0 * f);
@@ -248,52 +248,83 @@ import SpriteKit
             float v = 0.0;
             float a = 0.5;
             for (int k = 0; k < 4; k++) {
-                v += a * vnoise(x);
-                x = x * 2.03 + 17.1;
+                v += a * noise1(x);
+                x = x * 2.07 + 17.13;
                 a *= 0.5;
             }
             return v;
         }
-        float curtain(vec2 uv, float t, float baseY, float freq, float drift, float tilt) {
+        vec4 evalCurtain(vec2 uv, float t, float baseY, float amp, float freq, float phase, float tilt, float rayScale, vec3 col1, vec3 col2, vec3 col3) {
             float x = uv.x;
             float y = uv.y;
-            float sway = (fbm1(x * freq + t * drift) - 0.5) * 0.28
-                       + sin(x * (freq * 1.9) - t * drift * 0.7) * 0.07;
-            float arch = -0.14 * (x - 0.5) * (x - 0.5);
-            float ridge = baseY + arch + sway;
-            float dy = y - ridge;
-            // Crisp glowing lower rim + tall misty upward curtain veil
-            float shape = dy >= 0.0 ? exp(-dy * 3.8) : exp(dy * 15.0);
-            float rim = exp(-dy * dy * 130.0) * 0.55;
-            // Fine silk vertical rays gently tilted along the ribbon
-            float rx = x + dy * tilt;
-            float fineRays = 0.55 + 0.30 * fbm1(rx * 26.0 + t * 0.28)
-                           + 0.15 * sin(rx * 115.0 + fbm1(rx * 8.0 + t * 0.18) * 6.0 + t * 0.6);
-            float shimmer = 0.72 + 0.28 * fbm1(x * 3.5 - t * 0.22);
-            return (shape * fineRays + rim * (0.7 + 0.3 * fineRays)) * shimmer;
+            // Subtle magnetic zenith perspective: vertical rays converge slightly toward top center
+            float s = (x - 0.5) * (1.0 - (1.0 - y) * 0.16) + 0.5;
+            float drift = t * 0.16 + phase;
+
+            // Organic sweeping S-ribbon fold (non-uniform height across sky, like real wind-blown drapery)
+            float wave = sin(s * freq + drift) * amp
+                       + sin(s * (freq * 1.93) - drift * 0.72 + phase * 1.7) * (amp * 0.45)
+                       + (fbm1(s * 3.2 + drift * 0.5 + phase) - 0.5) * (amp * 0.85);
+            // Gentle graceful arch higher toward the edges so it frames the upper sky naturally
+            float arch = 0.07 * (s - 0.46) * (s - 0.46) * 4.0;
+            float ribbonY = baseY + wave + arch;
+            float dy = y - ribbonY;
+
+            // Purely vertical geomagnetic ray coordinate (slight zenith slant only)
+            float rayX = s + dy * tilt;
+            float fold = fbm1(rayX * (3.6 * rayScale) + drift * 0.65 + phase * 2.1);
+            float pillar = noise1(rayX * (15.5 * rayScale) - drift * 0.9 + phase * 4.3);
+            float fine = noise1(rayX * (39.0 * rayScale) + drift * 1.35 + phase * 7.1);
+
+            // High-contrast vertical pleated shafts: crisp glowing light strands separated by translucent gaps
+            float pillarSharp = pow(clamp(pillar, 0.0, 1.0), 1.85);
+            float fineSharp = pow(clamp(fine, 0.0, 1.0), 2.35);
+            float rayMask = clamp(0.10 + 0.42 * fold + 0.88 * pillarSharp + 0.56 * fineSharp, 0.0, 1.85);
+
+            // Brighter pillars stream tall and luminous into the upper sky; dim gaps stay short
+            float rayReach = 1.15 + 2.45 * (1.0 - clamp(pillarSharp * 0.62 + fineSharp * 0.22 + fold * 0.16, 0.0, 1.0));
+            float vertUp = exp(-max(dy, 0.0) * rayReach);
+            float vertDown = exp(min(dy, 0.0) * 18.0);
+            float envelope = dy >= 0.0 ? vertUp : vertDown;
+
+            // Delicate luminous lower fold edge where particles hit lowest altitude
+            float lowerFold = exp(-dy * dy * 240.0) * (0.38 + 0.92 * pillarSharp) * smoothstep(0.16, 0.74, fold);
+
+            // Natural horizontal breathing pockets so ribbons swell & fade organically across the sky
+            float pocket = smoothstep(0.16, 0.80, fbm1(s * 2.2 - t * 0.09 + phase * 3.1));
+            float density = (envelope * rayMask * 0.82 + lowerFold * 0.64) * (0.26 + 0.74 * pocket);
+
+            // Physical altitude spectrum: luminous emerald rim -> translucent aqua mid -> dreamy violet upper crown
+            float hGrad = clamp(dy * 1.95, 0.0, 1.0);
+            vec3 col = mix(col1, col2, smoothstep(0.05, 0.46, hGrad));
+            col = mix(col, col3, smoothstep(0.36, 0.92, hGrad));
+            // Subtle bright mint-white shimmer along intense curtain folds
+            col += vec3(0.22, 0.34, 0.28) * lowerFold * 0.40;
+            return vec4(col * density, density);
         }
         void main() {
             vec2 uv = v_tex_coord;
-            float t = u_phase;
-            float x = uv.x;
-            float y = uv.y;
+            float t = u_phase * 0.55;
 
-            float c1 = curtain(uv, t, 0.42, 2.4, 0.14, -0.18);
-            float c2 = curtain(uv, t + 4.2, 0.54, 1.9, -0.11, 0.14) * 0.82;
-            float c3 = curtain(uv, t + 9.1, 0.32, 3.1, 0.18, -0.10) * 0.58 * u_quality;
+            // 3 distinct layered aurora curtains anchored high in the upper sky (natural S-waves, never clipped flat)
+            vec4 c1 = evalCurtain(uv, t,        0.50, 0.11, 4.4, 0.5,  0.10, 1.00, u_c1, u_c2, u_c3);
+            vec4 c2 = evalCurtain(uv, t * 0.82, 0.61, 0.12, 3.6, 2.8, -0.08, 1.30, u_c1, u_c2, u_c3);
+            vec4 c3 = vec4(0.0);
+            if (u_quality >= 0.7) {
+                c3 = evalCurtain(uv, t * 0.64, 0.70, 0.10, 5.2, 5.2,  0.06, 1.65, u_c1, u_c2, u_c3);
+            }
 
-            // Physical altitude color transition: bright emerald/mint base -> cyan mid -> violet/rose upper veil
-            float alt = clamp((y - 0.22) / 0.70, 0.0, 1.0);
-            vec3 ribbon1 = mix(u_c1, mix(u_c2, u_c3, smoothstep(0.35, 0.92, alt)), smoothstep(0.12, 0.78, alt));
-            vec3 ribbon2 = mix(u_c2, u_c3, smoothstep(0.20, 0.85, alt));
-            vec3 col = ribbon1 * c1 * 0.95 + ribbon2 * c2 * 0.85 + mix(u_c1, u_c3, alt) * c3 * 0.75;
+            vec3 col = c1.rgb * 0.64 + c2.rgb * 0.48 + c3.rgb * 0.34;
+            float dens = c1.a * 0.54 + c2.a * 0.40 + c3.a * 0.28;
 
-            float bottomFade = smoothstep(0.0, 0.28, y);
-            float topFade = smoothstep(1.0, 0.86, y);
-            float edgeFade = smoothstep(0.0, 0.06, x) * smoothstep(1.0, 0.94, x);
-            float energy = (c1 * 0.46 + c2 * 0.36 + c3 * 0.26) * bottomFade * topFade * edgeFade * u_brightness;
-            float alpha = clamp(energy, 0.0, 0.72);
-            gl_FragColor = vec4(col * alpha, alpha);
+            // Smooth atmospheric fade at bottom and screen sides; top edge streams seamlessly off top
+            float bottomFade = smoothstep(0.0, 0.28, uv.y);
+            float sideFade = smoothstep(0.0, 0.07, uv.x) * smoothstep(1.0, 0.93, uv.x);
+            float mask = bottomFade * sideFade * u_brightness;
+
+            float alpha = clamp(dens * mask, 0.0, 0.78);
+            vec3 finalCol = col * mask;
+            gl_FragColor = vec4(finalCol, alpha);
         }
         """
         let shader = SKShader(source: src, uniforms: [uPhase, uBrightness, uQuality, uC1, uC2, uC3])
@@ -307,8 +338,10 @@ import SpriteKit
     }
 
     private func layoutCurtain(size: CGSize) {
-        let frac = min(1.0, max(0.1, Cfg.auroraHeight + idleBoost * 0.28))
-        let h = max(120, size.height * frac)
+        // 默认 0.40 贴紧屏幕顶部约 28%（亮幕主体在顶部 ~14% 天际，不压挡下方窗口文字）；拉高滑块或空闲可舒展
+        let raw = min(1.0, max(0.1, Cfg.auroraHeight + idleBoost * 0.28))
+        let frac = min(0.72, 0.09 + raw * 0.46)
+        let h = max(130, size.height * frac)
         curtainNode.size = CGSize(width: size.width, height: h)
         curtainNode.position = CGPoint(x: size.width * 0.5, y: size.height)
     }
@@ -497,14 +530,14 @@ import SpriteKit
 
     private func setupWhale() {
         let (bodyTex, tailTex) = Self.makeStarWhaleTextures()
-        let body = SKSpriteNode(texture: bodyTex, size: CGSize(width: 112, height: 52))
+        let body = SKSpriteNode(texture: bodyTex, size: CGSize(width: 118, height: 56))
         body.blendMode = .add
-        body.alpha = 0.62
-        let tail = SKSpriteNode(texture: tailTex, size: CGSize(width: 36, height: 32))
-        tail.anchorPoint = CGPoint(x: 0.92, y: 0.5)
-        tail.position = CGPoint(x: -46, y: 0)
+        body.alpha = 0.54
+        let tail = SKSpriteNode(texture: tailTex, size: CGSize(width: 42, height: 38))
+        tail.anchorPoint = CGPoint(x: 0.88, y: 0.5)
+        tail.position = CGPoint(x: -42, y: -1)
         tail.blendMode = .add
-        tail.alpha = 0.58
+        tail.alpha = 0.50
         whaleRoot.addChild(tail)
         whaleRoot.addChild(body)
         whaleRoot.isHidden = true
@@ -524,20 +557,21 @@ import SpriteKit
                 whaleActive = true
                 whaleDir = Bool.random() ? 1 : -1
                 whaleX = whaleDir > 0 ? -90 : (size.width + 90)
-                whaleY = rnd(size.height * 0.64, size.height * 0.88)
+                // 高空极光层巡游（屏幕顶部 8%~20% 区域，不穿过下方正文）
+                whaleY = rnd(size.height * 0.80, size.height * 0.92)
                 whalePhase = rnd(0, 6.28)
                 whaleRoot.xScale = whaleDir
                 whaleRoot.isHidden = false
             }
             return
         }
-        whalePhase += dt * 1.9
-        whaleX += whaleDir * 36.0 * dt
-        let y = whaleY + sin(whalePhase) * 14.0
+        whalePhase += dt * 1.75
+        whaleX += whaleDir * 34.0 * dt
+        let y = whaleY + sin(whalePhase) * 10.0
         whaleRoot.position = CGPoint(x: whaleX, y: y)
-        whaleRoot.zRotation = cos(whalePhase) * 0.06 * whaleDir
-        whaleTail?.zRotation = sin(whalePhase * 2.1) * 0.24
-        whaleRoot.alpha = 0.58 + 0.16 * sin(whalePhase * 0.7) + idleBoost * 0.18
+        whaleRoot.zRotation = cos(whalePhase) * 0.05 * whaleDir
+        whaleTail?.zRotation = sin(whalePhase * 2.0) * 0.20
+        whaleRoot.alpha = 0.42 + 0.14 * sin(whalePhase * 0.7) + idleBoost * 0.16
         if !lowPower {
             whaleDustAcc += dt
             if whaleDustAcc >= 0.18 {
@@ -696,93 +730,132 @@ import SpriteKit
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let cs = CGColorSpaceCreateDeviceRGB()
             let c = CGPoint(x: s * 0.5, y: s * 0.5)
-            // 柔和外月晕
+            // 1. 柔和外月晕（从圆心 startRadius=0 平滑散开，彻底消除中心黑斑）
             if let halo = CGGradient(colorsSpace: cs, colors: [
-                CGColor(red: 0.88, green: 0.95, blue: 1.0, alpha: 0.34),
-                CGColor(red: 0.62, green: 0.84, blue: 1.0, alpha: 0.10),
+                CGColor(red: 0.96, green: 0.97, blue: 1.0, alpha: 0.28),
+                CGColor(red: 0.74, green: 0.89, blue: 1.0, alpha: 0.10),
                 CGColor(red: 0.62, green: 0.84, blue: 1.0, alpha: 0.0),
-            ] as CFArray, locations: [0, 0.55, 1]) {
-                ctx.drawRadialGradient(halo, startCenter: c, startRadius: 14, endCenter: c, endRadius: s * 0.48, options: [])
+            ] as CFArray, locations: [0, 0.48, 1]) {
+                ctx.drawRadialGradient(halo, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.48, options: [.drawsBeforeStartLocation])
             }
-            // 月盘与当前月相亮面
-            let r: CGFloat = 24
+            // 2. 独立透明图层绘制弯月/满月：destinationOut 仅作用于月盘本身，绝不侵蚀外月晕
+            let r: CGFloat = 20
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             ctx.saveGState()
             ctx.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
             ctx.clip()
-            ctx.setFillColor(CGColor(red: 0.98, green: 0.96, blue: 0.88, alpha: 0.95))
-            ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-            // 根据月相遮蔽暗部（避免新月全黑，至少保留弯月银辉）
+            if let disc = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 1.00, green: 0.99, blue: 0.94, alpha: 0.98),
+                CGColor(red: 0.95, green: 0.93, blue: 0.84, alpha: 0.94),
+            ] as CFArray, locations: [0, 1]) {
+                ctx.drawRadialGradient(disc, startCenter: CGPoint(x: c.x + 5, y: c.y + 5), startRadius: 0, endCenter: c, endRadius: r * 1.15, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
             let illum = 0.5 - 0.5 * cos(phase * .pi * 2.0)
-            let shadowShift = (phase < 0.5 ? -1.0 : 1.0) * (0.28 + illum * 1.45) * r
+            let shadowShift = (phase < 0.5 ? -1.0 : 1.0) * (0.38 + illum * 1.48) * r
             ctx.setBlendMode(.destinationOut)
-            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.86))
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1.0))
             ctx.fillEllipse(in: CGRect(x: c.x - r + shadowShift, y: c.y - r, width: r * 2, height: r * 2))
             ctx.restoreGState()
+            ctx.endTransparencyLayer()
             return true
         }
         return SKTexture(image: img)
     }
 
     private static func makeStarWhaleTextures() -> (body: SKTexture, tail: SKTexture) {
-        let bw: CGFloat = 168, bh: CGFloat = 78
+        // 梦幻星云剪影鲸（无生硬描边线框）：柔光星尘体内发光 + 优雅胸鳍 + 隐约星图光点
+        let bw: CGFloat = 180, bh: CGFloat = 86
         let bodyImg = NSImage(size: NSSize(width: bw, height: bh), flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cs = CGColorSpaceCreateDeviceRGB()
+            // 柔和背景星云光晕
+            if let aura = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 0.34, green: 0.86, blue: 0.98, alpha: 0.24),
+                CGColor(red: 0.58, green: 0.44, blue: 0.96, alpha: 0.08),
+                CGColor(red: 0.58, green: 0.44, blue: 0.96, alpha: 0.0),
+            ] as CFArray, locations: [0, 0.55, 1]) {
+                ctx.drawRadialGradient(aura, startCenter: CGPoint(x: bw * 0.56, y: bh * 0.52), startRadius: 6,
+                                       endCenter: CGPoint(x: bw * 0.52, y: bh * 0.50), endRadius: bw * 0.44, options: [])
+            }
+
             let p = CGMutablePath()
-            p.move(to: CGPoint(x: 16, y: bh * 0.48))
-            p.addCurve(to: CGPoint(x: bw * 0.62, y: bh * 0.82),
-                       control1: CGPoint(x: bw * 0.25, y: bh * 0.62),
-                       control2: CGPoint(x: bw * 0.44, y: bh * 0.88))
-            p.addCurve(to: CGPoint(x: bw - 12, y: bh * 0.42),
-                       control1: CGPoint(x: bw * 0.86, y: bh * 0.78),
-                       control2: CGPoint(x: bw - 6, y: bh * 0.60))
-            p.addCurve(to: CGPoint(x: bw * 0.52, y: bh * 0.16),
-                       control1: CGPoint(x: bw - 16, y: bh * 0.22),
-                       control2: CGPoint(x: bw * 0.74, y: bh * 0.14))
-            p.addQuadCurve(to: CGPoint(x: 16, y: bh * 0.48), control: CGPoint(x: bw * 0.26, y: bh * 0.28))
+            p.move(to: CGPoint(x: 18, y: bh * 0.50))
+            p.addCurve(to: CGPoint(x: bw * 0.62, y: bh * 0.78),
+                       control1: CGPoint(x: bw * 0.28, y: bh * 0.60),
+                       control2: CGPoint(x: bw * 0.44, y: bh * 0.83))
+            p.addCurve(to: CGPoint(x: bw - 18, y: bh * 0.45),
+                       control1: CGPoint(x: bw * 0.84, y: bh * 0.74),
+                       control2: CGPoint(x: bw - 12, y: bh * 0.60))
+            p.addCurve(to: CGPoint(x: bw * 0.54, y: bh * 0.26),
+                       control1: CGPoint(x: bw - 22, y: bh * 0.29),
+                       control2: CGPoint(x: bw * 0.74, y: bh * 0.23))
+            // 柔美胸鳍曲线
+            p.addCurve(to: CGPoint(x: bw * 0.40, y: bh * 0.09),
+                       control1: CGPoint(x: bw * 0.50, y: bh * 0.16),
+                       control2: CGPoint(x: bw * 0.45, y: bh * 0.08))
+            p.addCurve(to: CGPoint(x: bw * 0.44, y: bh * 0.31),
+                       control1: CGPoint(x: bw * 0.39, y: bh * 0.18),
+                       control2: CGPoint(x: bw * 0.41, y: bh * 0.26))
+            p.addQuadCurve(to: CGPoint(x: 18, y: bh * 0.50), control: CGPoint(x: bw * 0.28, y: bh * 0.38))
             p.closeSubpath()
 
             ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 10, color: CGColor(red: 0.46, green: 0.90, blue: 1.0, alpha: 0.45))
             ctx.addPath(p); ctx.clip()
-            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
-                CGColor(red: 0.28, green: 0.92, blue: 0.84, alpha: 0.72),
-                CGColor(red: 0.36, green: 0.58, blue: 0.98, alpha: 0.58),
-                CGColor(red: 0.66, green: 0.42, blue: 0.96, alpha: 0.42),
-            ] as CFArray, locations: [0, 0.55, 1]) {
-                ctx.drawLinearGradient(g, start: CGPoint(x: bw, y: bh * 0.7), end: CGPoint(x: 12, y: bh * 0.3), options: [])
+            if let g = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 0.38, green: 0.95, blue: 0.86, alpha: 0.66),
+                CGColor(red: 0.34, green: 0.64, blue: 0.98, alpha: 0.46),
+                CGColor(red: 0.60, green: 0.38, blue: 0.94, alpha: 0.24),
+            ] as CFArray, locations: [0, 0.52, 1]) {
+                ctx.drawLinearGradient(g, start: CGPoint(x: bw - 16, y: bh * 0.68), end: CGPoint(x: 16, y: bh * 0.44), options: [])
             }
-            // 鲸身内星河星点
+            // 背部柔和星光亮脊
+            if let sheen = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 0.88, green: 1.0, blue: 0.98, alpha: 0.42),
+                CGColor(red: 0.88, green: 1.0, blue: 0.98, alpha: 0.0),
+            ] as CFArray, locations: [0, 1]) {
+                ctx.drawRadialGradient(sheen, startCenter: CGPoint(x: bw * 0.72, y: bh * 0.66), startRadius: 2,
+                                       endCenter: CGPoint(x: bw * 0.72, y: bh * 0.66), endRadius: 34, options: [])
+            }
+            // 鲸身内星座星点
             let stars: [(CGFloat, CGFloat, CGFloat)] = [
-                (0.76, 0.56, 2.2), (0.64, 0.64, 1.8), (0.52, 0.52, 2.0),
-                (0.42, 0.58, 1.5), (0.68, 0.38, 1.6), (0.34, 0.44, 1.5),
+                (0.75, 0.56, 2.0), (0.64, 0.62, 1.6), (0.53, 0.54, 1.8),
+                (0.42, 0.56, 1.3), (0.66, 0.42, 1.4), (0.34, 0.48, 1.2),
             ]
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.92))
+            ctx.setStrokeColor(CGColor(red: 0.86, green: 0.98, blue: 1.0, alpha: 0.22))
+            ctx.setLineWidth(0.7)
+            ctx.move(to: CGPoint(x: bw * 0.75, y: bh * 0.56))
+            ctx.addLine(to: CGPoint(x: bw * 0.64, y: bh * 0.62))
+            ctx.addLine(to: CGPoint(x: bw * 0.53, y: bh * 0.54))
+            ctx.addLine(to: CGPoint(x: bw * 0.42, y: bh * 0.56))
+            ctx.strokePath()
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.90))
             for (fx, fy, r) in stars {
                 ctx.fillEllipse(in: CGRect(x: bw * fx - r, y: bh * fy - r, width: r * 2, height: r * 2))
             }
             ctx.restoreGState()
-            ctx.addPath(p)
-            ctx.setStrokeColor(CGColor(red: 0.82, green: 0.98, blue: 1.0, alpha: 0.72))
-            ctx.setLineWidth(1.4)
-            ctx.strokePath()
             return true
         }
-        let tw: CGFloat = 54, th: CGFloat = 48
+        let tw: CGFloat = 60, th: CGFloat = 52
         let tailImg = NSImage(size: NSSize(width: tw, height: th), flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cs = CGColorSpaceCreateDeviceRGB()
             let p = CGMutablePath()
-            p.move(to: CGPoint(x: tw - 4, y: th * 0.5))
-            p.addQuadCurve(to: CGPoint(x: 8, y: th - 5), control: CGPoint(x: tw * 0.42, y: th * 0.75))
-            p.addQuadCurve(to: CGPoint(x: tw * 0.45, y: th * 0.5), control: CGPoint(x: tw * 0.25, y: th * 0.62))
-            p.addQuadCurve(to: CGPoint(x: 10, y: 5), control: CGPoint(x: tw * 0.25, y: th * 0.38))
-            p.addQuadCurve(to: CGPoint(x: tw - 4, y: th * 0.5), control: CGPoint(x: tw * 0.42, y: th * 0.25))
+            p.move(to: CGPoint(x: tw - 4, y: th * 0.50))
+            p.addQuadCurve(to: CGPoint(x: 8, y: th - 6), control: CGPoint(x: tw * 0.44, y: th * 0.78))
+            p.addQuadCurve(to: CGPoint(x: tw * 0.42, y: th * 0.50), control: CGPoint(x: tw * 0.24, y: th * 0.62))
+            p.addQuadCurve(to: CGPoint(x: 10, y: 6), control: CGPoint(x: tw * 0.24, y: th * 0.38))
+            p.addQuadCurve(to: CGPoint(x: tw - 4, y: th * 0.50), control: CGPoint(x: tw * 0.44, y: th * 0.22))
             p.closeSubpath()
-            ctx.addPath(p)
-            ctx.setFillColor(CGColor(red: 0.42, green: 0.86, blue: 0.96, alpha: 0.62))
-            ctx.fillPath()
-            ctx.addPath(p)
-            ctx.setStrokeColor(CGColor(red: 0.84, green: 0.98, blue: 1.0, alpha: 0.68))
-            ctx.setLineWidth(1.2)
-            ctx.strokePath()
+            ctx.saveGState()
+            ctx.addPath(p); ctx.clip()
+            if let g = CGGradient(colorsSpace: cs, colors: [
+                CGColor(red: 0.54, green: 0.44, blue: 0.96, alpha: 0.34),
+                CGColor(red: 0.38, green: 0.86, blue: 0.98, alpha: 0.14),
+            ] as CFArray, locations: [0, 1]) {
+                ctx.drawLinearGradient(g, start: CGPoint(x: tw, y: th * 0.5), end: CGPoint(x: 6, y: th * 0.5), options: [])
+            }
+            ctx.restoreGState()
             return true
         }
         return (SKTexture(image: bodyImg), SKTexture(image: tailImg))
