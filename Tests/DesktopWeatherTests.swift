@@ -40,7 +40,7 @@ struct DesktopWeatherTests {
         defer { Cfg.showOverFullscreen = original }
         Cfg.showOverFullscreen = true
         let scene = SnowScene(size: CGSize(width: 960, height: 640))
-        scene.assignedStyles = [6, 0, 4]
+        scene.companions.assigned = [.rain(.minuet), .rain(.girl), .rain(.rabbit)]
         scene.syncWorldVisibility()
         let pet = scene.umbrellaWalkers[0], child = scene.umbrellaWalkers[1]
         pet.gliding = false
@@ -75,6 +75,173 @@ struct DesktopWeatherTests {
         print("PASS: fullscreen motion, avoidance, resume and roster preservation")
     }
 
+    // 不依赖第二块物理屏幕：目标屏位于左上方，两个坐标轴的原点都不同。
+    static func checkCompanionTransfer() {
+        let a = SnowScene(size: CGSize(width: 900, height: 600))
+        let b = SnowScene(size: CGSize(width: 800, height: 500))
+        a.desktopFrame = CGRect(origin: .zero, size: a.size)
+        b.desktopFrame = CGRect(origin: CGPoint(x: -800, y: 140), size: b.size)
+        a.destinationAt = { b.desktopFrame.contains($0) ? b : nil }
+        a.companions.assigned = [.rain(.minuet), .rain(.tabby), .rain(.tabby), .rain(.rabbit)]
+        b.companions.assigned = [.rain(.forest)]
+        for scene in [a, b] { scene.syncUmbrellaWalkersCount() }
+        let mover = a.umbrellaWalkers[0], chaser = a.umbrellaWalkers[1], target = a.umbrellaWalkers[2]
+        let follower = a.umbrellaWalkers[3]
+        for (i, u) in a.umbrellaWalkers.enumerated() {
+            u.x = 100 + CGFloat(i) * 200; u.y = 6; u.gliding = false
+            u.mouseReactCooldown = 30; u.behaviorCooldown = 30
+        }
+        check(chaser.species == .rain(.tabby) && chaser.species == target.species && chaser.id != target.id,
+              "duplicate species need distinct instance IDs")
+        chaser.behavior = .chaseBuddy(targetID: target.id, remaining: 3)
+        follower.behavior = .chaseBuddy(targetID: mover.id, remaining: 3)
+        a.beginCompanionDrag(mover, at: CGPoint(x: 105, y: 26))
+        let release = CGPoint(x: -535, y: 380)
+        a.moveCompanion(to: release, released: false)
+        a.stepWorldLayers(1.0 / 60)
+        check(mover.root.parent === b.rainWorldRoot && a.umbrellaWalkers.first === mover,
+              "preview must change the parent but not the owner")
+        if case .chaseBuddy(let id, _) = follower.behavior {
+            check(id == mover.id, "preview redirected a chase")
+        } else { check(false, "preview counted as catching a target on another display") }
+        a.moveCompanion(to: release, released: true)
+        for scene in [a, b] { scene.syncUmbrellaWalkersCount() }
+        check(b.umbrellaWalkers.last === mover && mover.x == 260 && mover.y == 220 && !mover.dragging,
+              "lost transferred instance or display-local position")
+        a.stepWorldLayers(1.0 / 60)
+        if case .chaseBuddy(let id, _) = chaser.behavior {
+            check(id == target.id && chaser.x > 300, "chase redirected after array indices shifted")
+        } else { check(false, "transfer cancelled an unrelated chase") }
+        if case .walk = follower.behavior {} else { check(false, "continued to chase a missing target") }
+        a.companions.assigned = [.rain(.tabby), .rain(.tabby), .rain(.frog)]
+        a.syncUmbrellaWalkersCount()
+        check(a.umbrellaWalkers.map(\.style) == [3, 3, 5] && a.umbrellaWalkers[0] === chaser &&
+              a.umbrellaWalkers[1] === target && follower.root.parent == nil,
+              "same-size roster change must replace only missing species")
+        CompanionRoster.distribute([.rain(.minuet), .rain(.tabby), .rain(.forest), .rain(.frog), .rain(.star)],
+                                   across: [a, b])
+        check(b.umbrellaWalkers.contains { $0 === mover } && mover.x == 260 && mover.y == 220 &&
+              a.umbrellaWalkers.count + b.umbrellaWalkers.count == 5, "reallocation undid a user's drop")
+        a.beginCompanionDrag(chaser, at: chaser.root.position)
+        a.moveCompanion(to: release, released: false)
+        a.cancelInteractions()
+        check(!chaser.dragging && chaser.root.parent === a.rainWorldRoot && chaser.x >= 28 &&
+              a.companionDrag == nil && chaser.gliding, "cancel stranded a preview on the other display")
+        let rebuilt = SnowScene(size: b.size)
+        rebuilt.restorePlacedCompanions(from: b)
+        CompanionRoster.distribute([.rain(.minuet), .rain(.forest)], across: [rebuilt], initial: true)
+        rebuilt.syncUmbrellaWalkersCount()
+        check(rebuilt.umbrellaWalkers.first === mover && mover.root.parent === rebuilt.rainWorldRoot &&
+              mover.x == 260 && mover.y == 220 && !b.companions.members.contains { $0 === mover },
+              "rebuilding a display discarded its manually placed companion")
+        rebuilt.desktopFrame = b.desktopFrame
+        rebuilt.destinationAt = { a.desktopFrame.contains($0) ? a : nil }
+        let origin = mover.root.position
+        rebuilt.beginCompanionDrag(mover, at: origin)
+        rebuilt.moveCompanion(to: CGPoint(x: 990, y: 120), released: false)
+        rebuilt.cancelInteractions()
+        check(mover.root.parent === rebuilt.rainWorldRoot && mover.root.position == origin && !mover.dragging,
+              "cancelling a second drag lost the previous display-local drop")
+        print("PASS: cross-display ownership, chase identity and incremental roster changes")
+    }
+
+    static func checkCompanionPlatforms() {
+        let a = SnowScene(size: CGSize(width: 900, height: 600))
+        let b = SnowScene(size: a.size)
+        b.desktopFrame = CGRect(origin: CGPoint(x: 900, y: -200), size: b.size)
+        a.destinationAt = { b.desktopFrame.contains($0) ? b : nil }
+        let winter = a.spawnSingleBuddy(kind: .penguin, animatePop: false)
+        let peer = a.spawnSingleBuddy(kind: .penguin, animatePop: false)
+        check(winter.species == .winter(.penguin) && peer.id != winter.id, "winter instance identity")
+        a.beginCompanionDrag(winter, at: winter.root.position)
+        let end = CGPoint(x: 1120, y: 100)
+        a.moveCompanion(to: end, released: false)
+        a.stepBuddies(1.0 / 60)
+        check(winter.root.parent === b.world && a.buddies.first === winter && b.buddies.isEmpty,
+              "winter preview changed ownership")
+        let preview = winter.root.position
+        check(hypot(preview.x - 220, preview.y - 300) < 0.01, "winter preview drifted: \(preview)")
+        a.moveCompanion(to: end, released: true)
+        CompanionRoster.distribute([.winter(.penguin)], across: [a, b])
+        check(b.buddies.first === winter && a.buddies.isEmpty && winter.falling && !winter.dragging,
+              "decreasing a repeated species discarded the manually placed instance")
+        let origin = winter.root.position
+        b.destinationAt = { [weak a] point in
+            guard let a, CGRect(origin: .zero, size: a.size).contains(point) else { return nil }
+            return a
+        }
+        b.beginCompanionDrag(winter, at: origin)
+        b.moveCompanion(to: CGPoint(x: -350, y: 410), released: false)
+        b.cancelInteractions()
+        check(winter.root.position == origin && winter.root.parent === b.world && !winter.dragging,
+              "cancelled winter drag moved the companion to the screen edge")
+
+        let pile = Pile(minX: 100, topY: 180, width: 400, maxH: 10, parent: b.world)
+        b.piles[1] = pile
+        b.order = [(1, .zero)]
+        let rain = UmbrellaWalker(style: 6, x: 220, y: 181)
+        b.addCompanion(rain)
+        for pet in [winter, rain] as [CompanionInstance] {
+            pet.vx = 0; pet.vy = -65; pet.y = 181
+        }
+        b.stepBuddies(1.0 / 60)
+        b.stepWorldLayers(1.0 / 60)
+        check(winter.windowPile === pile && rain.windowPile === pile && !winter.falling && !rain.gliding,
+              "both renderers must land on the same visible window")
+        b.tex = makeFlakeTexture()
+        for pet in [winter, rain] as [CompanionInstance] {
+            let tap = pet.root.position
+            b.beginCompanionDrag(pet, at: tap)
+            b.moveCompanion(to: tap, released: true)
+            check(pet.y == pile.topY && pet.windowPile === pile && !pet.dragging,
+                  "tap on window unexpectedly dropped \(pet.species) to ground")
+        }
+        check(winter.tapCount == 1 && rain.hopVy > 0, "tap skipped theme-specific reactions")
+        rain.root.isHidden = true
+        b.flingRainFromWindow(id: 1, vel: .zero)
+        check(rain.gliding && !rain.root.isHidden && rain.windowPile == nil, "hidden walker stayed invisible after window removal")
+        rain.land(at: pile.topY, window: pile)
+        b.piles.removeAll()
+        b.stepBuddies(1.0 / 60)
+        b.stepWorldLayers(1.0 / 60)
+        check(winter.falling && rain.gliding && winter.windowPile == nil && rain.windowPile == nil,
+              "removed platform left companions floating")
+        b.piles[1] = pile
+        for i in pile.occ.indices { pile.occ[i] = true }
+        for pet in [winter, rain] as [CompanionInstance] {
+            pet.y = 179; pet.vy = -65
+            check(!b.landCompanion(pet, from: 181, dock: nil, floor: 0, waterLevel: pet === rain ? 6 : nil),
+                  "landed on an occluded platform")
+            pet.x = 23; pet.vx = -80
+            pet.constrainX(24, 876, restitution: 0.5)
+            check(pet.x == 24 && pet.vx == 40 && pet.dir == 1, "incorrect edge rebound")
+        }
+        print("PASS: shared platform landing, removal and winter transfer")
+    }
+
+    static func checkCompanionToggle() {
+        let a = SnowScene(size: CGSize(width: 800, height: 500))
+        let b = SnowScene(size: a.size)
+        for species in [CompanionSpecies.winter(.elf), .rain(.forest)] {
+            CompanionRoster.distribute([species], across: [a, b])
+            let pet = a.companions.members[0]
+            b.desktopFrame = CGRect(origin: CGPoint(x: 800, y: 0), size: b.size)
+            a.destinationAt = { b.desktopFrame.contains($0) ? b : nil }
+            a.beginCompanionDrag(pet, at: pet.root.position)
+            a.moveCompanion(to: CGPoint(x: 1100, y: 210), released: true)
+            let placed = pet.root.position
+            check(b.companions.members.first === pet && hypot(placed.x - 300, placed.y - 210) < 0.01,
+                  "unexpected placement before disabling \(species): \(placed)")
+            CompanionRoster.distribute([species], across: [a, b], enabled: false)
+            check(b.companions.members.isEmpty && pet.root.parent == nil, "disabled companion still active")
+            CompanionRoster.distribute([species], across: [a, b])
+            check(a.companions.members.isEmpty && b.companions.members.first === pet &&
+                  pet.root.position == placed, "toggle lost the manual placement of \(species): \(placed) → \(pet.root.position)")
+            CompanionRoster.distribute([], across: [a, b])
+        }
+        print("PASS: disabled companions resume on their chosen display")
+    }
+
     static func main() {
         _ = NSApplication.shared
         Cfg.ambientTheme = .rain
@@ -82,6 +249,12 @@ struct DesktopWeatherTests {
         Cfg.rainIdleFloodEnabled = false
         Cfg.rainLightningEnabled = false
         Cfg.rainUmbrellaEnabled = true
+        checkCompanionTransfer()
+        let wasEnabled = Cfg.dockBuddyEnabled
+        Cfg.dockBuddyEnabled = true
+        checkCompanionPlatforms()
+        checkCompanionToggle()
+        Cfg.dockBuddyEnabled = wasEnabled
         checkFullscreenWalkers()
         let mixed = UmbrellaWalker.roster(forPack: 0)
         let pets = UmbrellaWalker.roster(forPack: 1)
@@ -106,7 +279,7 @@ struct DesktopWeatherTests {
                 check(cat.currentPose == .walkA && cat.artSprite?.texture === run, "extra pet pose \(style)")
             }
             let testScene = SnowScene(size: CGSize(width: 640, height: 400))
-            testScene.umbrellaWalkers = [cat]
+            testScene.addCompanion(cat)
             cat.gliding = false
             cat.mouseReactCooldown = 10
             cat.behaviorCooldown = 10
@@ -173,8 +346,18 @@ struct DesktopWeatherTests {
         Cfg.rainAudioEnabled = false
         Cfg.rainUmbrellaCount = 5
         Cfg.rainDisplayMode = .all
+        Cfg.showOverFullscreen = true
         let delegate = AppDelegate()
+        // 普通桌面拖动用例不应受测试机当前所在 Space 干扰；全屏状态在下方单独注入。
+        func enterDesktop() {
+            for scene in delegate.scenes where scene.hasFullscreenApp {
+                scene.hasFullscreenApp = false
+                scene.applyFullscreenSceneVisibility(false)
+            }
+            delegate.syncRendering()
+        }
         delegate.rebuildOverlays()
+        enterDesktop()
         let screens = NSScreen.screens
         check(delegate.overlays.count == screens.count, "missing display overlay")
         let scenes = delegate.overlays.map(\.scene)
@@ -301,6 +484,7 @@ struct DesktopWeatherTests {
         chooseScreen("副屏")
         check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[min(1, screens.count-1)].frame, "winter secondary")
         chooseScreen("全部屏幕")
+        enterDesktop()
         let winter = delegate.scenes
         check(winter.count == screens.count && winter.flatMap(\.buddies).count == 6, "duplicated winter roster")
         for (s, screen) in zip(winter, screens) {
@@ -371,7 +555,7 @@ struct DesktopWeatherTests {
         buddy.gliding = false
         buddy.mouseReactCooldown = 300
         buddy.behaviorCooldown = 300
-        test.umbrellaWalkers = [buddy]
+        test.addCompanion(buddy)
         func advance(_ seconds: Int) {
             for _ in 0..<(seconds * 60) {
                 test.t += 1.0 / 60
@@ -385,9 +569,8 @@ struct DesktopWeatherTests {
         advance(3)
         check(!buddy.onDock && buddy.y < 20, "disabled Dock walk should return to ground")
         Cfg.rainBuddyDockEnabled = true
-        test.draggedUmbrella = buddy
-        buddy.dragging = true
-        test.moveUmbrella(to: CGPoint(x: 350, y: 50), released: true)
+        test.beginCompanionDrag(buddy, at: CGPoint(x: buddy.x, y: buddy.y + buddy.body.position.y))
+        test.moveCompanion(to: CGPoint(x: 350, y: 50), released: true)
         check(buddy.onDock && buddy.y == 79 && buddy.x == 350, "manual drop did not land on Dock")
         slider.onChange?(100)
         Cfg.loadAmbientPrefs()
@@ -503,7 +686,8 @@ struct DesktopWeatherTests {
         }
         for heading: CGFloat in [-1, 1] {
             let fast = walker(430, 1, 48), slow = walker(530, heading, 26)
-            scene.umbrellaWalkers = [fast, slow]
+            scene.clearRainEntities()
+            for u in [fast, slow] { scene.addCompanion(u) }
             var overlapFrames = 0
             for _ in 0..<180 {
                 scene.stepWorldLayers(1.0 / 60)
@@ -513,7 +697,8 @@ struct DesktopWeatherTests {
             check(overlapFrames < 10, "overlap during pass")
         }
         let group = (0..<11).map { walker(90 + CGFloat($0) * 110, $0.isMultiple(of: 2) ? 1 : -1, CGFloat(30 + $0 * 2)) }
-        scene.umbrellaWalkers = group
+        scene.clearRainEntities()
+        for u in group { scene.addCompanion(u) }
         var lo = group.map(\.x), hi = lo
         for _ in 0..<(90 * 30) {
             scene.t += 1.0 / 30
@@ -533,7 +718,8 @@ struct DesktopWeatherTests {
             u.mouseReactCooldown = 300
             return u
         }
-        scene.umbrellaWalkers = mixed
+        scene.clearRainEntities()
+        for u in mixed { scene.addCompanion(u) }
         lo = mixed.map(\.x); hi = lo
         var passingFrames = 0
         for _ in 0..<(90 * 30) {

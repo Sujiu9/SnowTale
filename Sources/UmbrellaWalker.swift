@@ -1,7 +1,7 @@
 import AppKit
 import SpriteKit
 
-@MainActor final class UmbrellaWalker {
+@MainActor final class UmbrellaWalker: CompanionInstance {
     private struct CachedTextures {
         let body: SKTexture
         let umbrella: SKTexture
@@ -471,7 +471,7 @@ import SpriteKit
         case crouchHop(elapsed: CGFloat, crouchDur: CGFloat, launched: Bool)
         case happyTwirl(remaining: CGFloat, duration: CGFloat)
         case dashBurst(remaining: CGFloat)
-        case chaseBuddy(targetIdx: Int, remaining: CGFloat)
+        case chaseBuddy(targetID: UUID, remaining: CGFloat)
         case passing(elapsed: CGFloat, duration: CGFloat, distance: CGFloat, lift: CGFloat)
     }
 
@@ -498,9 +498,9 @@ import SpriteKit
         return SKTexture(image: img)
     }()
 
-    let species: RainSpecies
-    var style: Int { species.rawValue }
-    var gait: RainSpecies.Gait { species.gait }
+    let kind: RainSpecies
+    var style: Int { kind.rawValue }
+    var gait: RainSpecies.Gait { kind.gait }
     let usesArtworkSprite: Bool
     let poses: [Pose: SKTexture]?
     let isQuadruped: Bool
@@ -509,30 +509,28 @@ import SpriteKit
     let reflectionSprite: SKSpriteNode?
     let depthScale: CGFloat      // 0.95..1.08 细微前后景深缩放与层级排序
     var currentPose: Pose = .walkA
-    let root = SKNode()
     let shadowNode: SKSpriteNode?
-    let body = SKNode()
     let umbrella = SKNode()
     let tailNode: SKSpriteNode?
     let legL: SKSpriteNode?
     let legR: SKSpriteNode?
-    var x: CGFloat
-    var y: CGFloat
-    var vx: CGFloat = 0
-    var vy: CGFloat = 0
-    var dir: CGFloat
     var facingScale: CGFloat     // 平滑转向缩放（避免 1 帧硬翻转）
     var walkSpeed: CGFloat
-    var gliding = true           // true = 在空中缓缓飘降
-    var dragging = false
-    weak var windowPile: Pile?
-    var onDock = false
+    var gliding: Bool {
+        get { airborne }
+        set { airborne = newValue }
+    }
     var dockStay: CGFloat = 0
     var dockCooldown: CGFloat = 0
     var stepPhase: CGFloat = 0
     var pauseTimer: CGFloat = 0
     var spinBoost: CGFloat = 0
     var behavior: Behavior = .walk
+    var onWaterSurface: Bool { !onDock && windowPile == nil }
+    var isFrontWave: Bool {
+        if case .waveAtYou = behavior { return !isQuadruped }
+        return false
+    }
     var isPassing: Bool {
         if case .passing = behavior { return true }
         return false
@@ -557,6 +555,11 @@ import SpriteKit
     var waveAfterLand: Bool = false
     var doubleHopRemaining: Int = 0
     var floatyGlide: Bool = false
+
+    func stopChasing() {
+        behavior = .walk
+        behaviorCooldown = rnd(2, 4)
+    }
 
     func setPose(_ requested: Pose) {
         let pose: Pose = isQuadruped && requested != .jump ? .walkA : requested
@@ -609,14 +612,13 @@ import SpriteKit
 
     init(style: Int, x: CGFloat, y: CGFloat) {
         let species = RainSpecies(rawValue: style) ?? .minuet
-        self.species = species
+        let root = SKNode(), body = SKNode()
+        let direction: CGFloat = Bool.random() ? 1 : -1
+        self.kind = species
         self.isQuadruped = species.isQuadruped
         self.carriesUmbrella = species.carriesUmbrella
         self.depthScale = rnd(0.95, 1.07)
-        self.x = x
-        self.y = y
-        self.dir = Bool.random() ? 1 : -1
-        self.facingScale = self.dir
+        self.facingScale = direction
         switch species.gait {
         case .waddle:   self.walkSpeed = rnd(22, 29)
         case .scurry:   self.walkSpeed = rnd(44, 56)
@@ -705,8 +707,9 @@ import SpriteKit
         }
 
         root.addChild(body)
-        root.position = CGPoint(x: x, y: y)
         root.zPosition = 7.0 + (depthScale - 0.95) * 4.0
+        super.init(species: .rain(species), root: root, body: body, x: x, y: y, dir: direction)
+        gliding = true
     }
 }
 

@@ -67,8 +67,14 @@ extension AppDelegate {
     func rebuildOverlays() {
         let screens = selectedScreens
         guard !screens.isEmpty else { return }
-        overlays.forEach { $0.retire() }
+        let previous = overlays
+        previous.forEach { $0.scene.cancelCompanionDrag(); $0.retire() }
         overlays = screens.map { DesktopOverlay(screen: $0, fps: targetFrameRate()) }
+        // 分辨率变化或唤醒重建时，按显示器 ID 找回手动放置的伙伴，不依赖屏幕枚举顺序。
+        for overlay in overlays {
+            guard let id = overlay.displayID, let old = previous.first(where: { $0.displayID == id }) else { continue }
+            overlay.scene.restorePlacedCompanions(from: old.scene)
+        }
         if Cfg.ambientTheme.isRain { distributeWalkers(initial: true) }
         for overlay in overlays {
             let scene = overlay.scene
@@ -93,45 +99,18 @@ extension AppDelegate {
     // 数量按整个桌面统计。只补缺少的伙伴，不重排用户已经拖到另一块屏幕的伙伴。
     func syncWinterBuddies(animated: Bool = false) {
         guard Cfg.ambientTheme.isWinter, !overlays.isEmpty else { return }
-        let targets = scenes
         if Cfg.dockBuddyEnabled && !Cfg.buddyCounts.contains(where: { $0 > 0 }) {
             Cfg.buddyCounts = Array(repeating: 1, count: SnowScene.BuddyKind.allCases.count)
         }
-        for kind in SnowScene.BuddyKind.allCases {
-            let desired = Cfg.dockBuddyEnabled ? Cfg.buddyCounts[kind.rawValue] : 0
-            let owners = targets.flatMap { scene in
-                scene.buddies.filter { $0.kind == kind }.map { _ in scene }
-            }
-            for owner in owners.dropFirst(desired).reversed() {
-                owner.removeBuddy(kind: kind, animated: animated && !owner.isPaused)
-            }
-            if desired > owners.count {
-                for _ in owners.count..<desired {
-                    guard let owner = targets.min(by: { $0.buddies.count < $1.buddies.count }) else { break }
-                    let nth = owner.buddies.filter { $0.kind == kind }.count
-                    let buddy = owner.spawnSingleBuddy(kind: kind, nth: nth, animatePop: animated && !owner.isPaused)
-                    buddy.root.isHidden = owner.hasFullscreenApp
-                }
-            }
-        }
+        CompanionRoster.distribute(CompanionRoster.winterSelection, across: scenes,
+                                   enabled: Cfg.dockBuddyEnabled, animated: animated)
     }
 
     // 总数和阵容属于整个桌面。各场景保留分到的角色，即使临时进入全屏也不会重复生成。
     func distributeWalkers(initial: Bool = false) {
-        let roster = UmbrellaWalker.roster(forPack: Cfg.rainBuddyPack)
-        for (index, overlay) in overlays.enumerated() {
-            let scene = overlay.scene
-            let styles = stride(from: index, to: Cfg.rainUmbrellaCount, by: overlays.count).map { roster[$0 % roster.count] }
-            let old = scene.assignedStyles ?? []
-            scene.assignedStyles = styles
-            if !initial {
-                if old.starts(with: styles) || styles.starts(with: old) {
-                    scene.syncUmbrellaWalkersCount()
-                } else {
-                    scene.rebuildUmbrellaWalkers()
-                }
-            }
-        }
+        guard Cfg.ambientTheme.isRain else { return }
+        CompanionRoster.distribute(CompanionRoster.rainSelection, across: scenes,
+                                   enabled: Cfg.rainUmbrellaEnabled, initial: initial)
     }
 
     func syncRainAudio() {

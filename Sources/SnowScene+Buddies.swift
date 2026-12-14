@@ -27,13 +27,11 @@ extension SnowScene {
         let spd = kind.baseSpeed + rnd(-4, 5)
         let dir: CGFloat = (nth % 2 == 0) ? (side < 0 ? 1 : -1) : (side < 0 ? -1 : 1)
         let (root, body, pawF) = makeBuddyNode(kind: kind)
-        root.position = CGPoint(x: x, y: y)
         root.zPosition = 9
-        world.addChild(root)
         let buddy = SnowBuddy(kind: kind, root: root, body: body, pawF: pawF,
                               x: x, y: y, dir: dir, speed: spd,
                               prefersDock: prefersDock, groundSide: side, offset: rnd(0, 2.8))
-        buddies.append(buddy)
+        addCompanion(buddy)
         if animatePop {
             root.setScale(0.1)
             root.run(.sequence([.scale(to: 1.18, duration: 0.16), .scale(to: 1.0, duration: 0.12)]))
@@ -42,12 +40,11 @@ extension SnowScene {
         return buddy
     }
 
-    func removeBuddy(kind: BuddyKind, animated: Bool) {
-        guard let index = buddies.lastIndex(where: { $0.kind == kind }) else { return }
-        let b = buddies.remove(at: index)
-        if draggedBuddy === b { draggedBuddy = nil }
+    func retireBuddy(_ b: SnowBuddy, animated: Bool) {
         b.ladderNode?.removeFromParent()
-        b.parachuteNode?.removeFromParent()
+        b.ladderNode = nil
+        b.ladderProgress = -1
+        removeParachute(b, floatAway: false)
         b.root.removeAllActions()
         guard animated, b.root.parent === world else {
             b.root.removeFromParent()
@@ -335,12 +332,8 @@ extension SnowScene {
     }
 
     func buddySurfaceBounds(for b: SnowBuddy) -> (pile: Pile?, minX: CGFloat, maxX: CGFloat, topY: CGFloat) {
-        if let wp = b.windowPile {
-            if piles.values.contains(where: { $0 === wp }) && wp.width > 60 {
-                return (wp, wp.minX + 16, wp.minX + wp.width - 16, wp.topY)
-            }
-            b.windowPile = nil
-            b.falling = true
+        if let wp = supportedWindow(for: b) {
+            return (wp, wp.minX + 16, wp.minX + wp.width - 16, wp.topY)
         }
         if b.prefersDock, let d = dockPile, d.width > 60 {
             return (d, d.minX + 18, d.minX + d.width - 18, d.topY)
@@ -926,19 +919,8 @@ extension SnowScene {
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
 
-            if b === draggedBuddy {
-                if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }
-                b.ladderProgress = -1
-                let target = CGPoint(x: buddyDragTarget.x + buddyDragOffset.x, y: buddyDragTarget.y + buddyDragOffset.y)
-                if dt > 0 {
-                    let v = CGVector(dx: (target.x - b.x) / dt, dy: (target.y - b.y) / dt)
-                    let blend = 1 - pow(0.72, dt * 60)
-                    buddyDragVel = CGVector(dx: buddyDragVel.dx * (1 - blend) + v.dx * blend,
-                                            dy: buddyDragVel.dy * (1 - blend) + v.dy * blend)
-                }
-                b.x = target.x
-                b.y = target.y
-                // 速度在按下时的坐标系中计算，节点位置由拖拽事件按目标屏幕更新。
+            if let drag = b.drag {
+                let buddyDragVel = drag.velocity
                 // QQ 弹弹果冻物理形变（随拖拽速度拉伸并叠加阻尼回弹）
                 let spd = hypot(buddyDragVel.dx, buddyDragVel.dy)
                 let stretch = min(0.30, spd / 1500.0)
@@ -1025,15 +1007,8 @@ extension SnowScene {
             let surf = buddySurfaceBounds(for: b)
             if b.falling {
                 let prevY = b.y
-                b.x += b.vx * dt
+                b.advanceX(dt)
                 b.vx *= pow(0.985, dt * 60)
-
-                // 碰到屏幕顶部柔和反弹
-                if b.y > size.height - 52 && b.vy > 0 {
-                    b.y = size.height - 52
-                    b.vy = -b.vy * 0.45
-                    b.jellyWobbleT = 0.42
-                }
 
                 // 甩到桌面左右侧面自动吸住趴在侧壁！
                 if b.y > 75 && ((b.x <= 18 && b.vx < -35) || (b.x >= size.width - 18 && b.vx > 35)) {
@@ -1041,8 +1016,7 @@ extension SnowScene {
                     b.root.position = CGPoint(x: b.x, y: b.y)
                     continue
                 }
-                if b.x < 16 { b.x = 16; b.vx = abs(b.vx) * 0.45 }
-                else if b.x > size.width - 16 { b.x = size.width - 16; b.vx = -abs(b.vx) * 0.45 }
+                b.constrainX(16, size.width - 16, restitution: 0.45)
 
                 // 从高处下落时展开圣诞降落伞缓缓飘落！
                 if !b.hasParachute && b.vy < -75 && b.y > surf.topY + 150 {
@@ -1064,42 +1038,12 @@ extension SnowScene {
                     b.vy -= Cfg.gravity * dt
                     b.body.zRotation = max(-0.36, min(0.36, -b.vx * 0.00085))
                 }
-                b.y += b.vy * dt
-
-                // 降落检测：优先 Dock，其次任意桌面窗口顶部，最后屏幕底部
-                var landedY: CGFloat? = nil
-                if b.vy < 0 {
-                    if let d = dockPile, b.x >= d.minX + 12 && b.x <= d.minX + d.width - 12 && prevY >= d.topY - 4 && b.y <= d.topY {
-                        b.prefersDock = true
-                        b.windowPile = nil
-                        landedY = d.topY
-                    } else {
-                        for item in order {
-                            if let wp = piles[item.id], wp.width > 60,
-                               b.x >= wp.minX + 16 && b.x <= wp.minX + wp.width - 16,
-                               let wc = wp.col(at: b.x), !wp.occ[wc],
-                               prevY >= wp.topY - 4 && b.y <= wp.topY {
-                                b.prefersDock = false
-                                b.windowPile = wp
-                                landedY = wp.topY
-                                break
-                            }
-                        }
-                        if landedY == nil {
-                            let gTop = ground?.topY ?? 0
-                            if b.y <= gTop {
-                                b.prefersDock = false
-                                b.windowPile = nil
-                                b.groundSide = (b.x < size.width * 0.5) ? -1 : 1
-                                landedY = gTop
-                            }
-                        }
-                    }
+                if b.advanceY(dt, ceiling: size.height - 52, restitution: 0.45) {
+                    b.jellyWobbleT = 0.42
                 }
-                if let ly = landedY {
-                    b.y = ly
-                    b.vx = 0; b.vy = 0
-                    b.falling = false
+                let dock = dockPile.map { CGRect(x: $0.minX, y: $0.topY, width: $0.width, height: 0) }
+                if landCompanion(b, from: prevY, dock: dock, floor: ground?.topY ?? 0) {
+                    if !b.onDock && b.windowPile == nil { b.groundSide = b.x < size.width * 0.5 ? -1 : 1 }
                     b.body.zRotation = 0
                     b.jellyWobbleT = 0.55
                     removeParachute(b, floatAway: true)
@@ -1347,10 +1291,9 @@ extension SnowScene {
             switch b.action {
             case .stroll:
                 let moveSpeed = rushingToGift ? max(92, b.speed * 1.9) : b.speed
-                b.x += b.dir * moveSpeed * dt
-                if b.x <= surf.minX || b.x >= surf.maxX {
-                    let hitLeft = b.x <= surf.minX
-                    b.x = hitLeft ? surf.minX : surf.maxX
+                b.walk(moveSpeed * dt)
+                if let edge = b.constrainX(surf.minX, surf.maxX) {
+                    let hitLeft = edge == .left
                     // 地面伙伴靠近屏幕最左/最右边缘时，偶尔自动趴上去扒住侧面攀爬！
                     if !rushingToGift, !b.prefersDock, b.windowPile == nil, b.wallCooldown <= 0,
                        ((hitLeft && b.x <= 34) || (!hitLeft && b.x >= size.width - 34)),
@@ -1391,7 +1334,6 @@ extension SnowScene {
                             break
                         }
                     }
-                    b.dir = hitLeft ? 1 : -1
                 }
                 let phaseShift = CGFloat(b.kind.rawValue) * 1.4
                 let danceMul: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : (rushingToGift ? 1.55 : 1.0)
