@@ -186,12 +186,18 @@ import Cocoa
         packPills.distribution = .fillEqually
         packPills.spacing = 4
         rainBuddyPackPills.removeAll()
-        for (idx, title) in ["🌈 混搭", "🐱 萌宠", "✨ 吉卜力"].enumerated() {
-            let p = PillButton(title: title, size: 8.8, weight: .semibold,
+        for (idx, title) in ["🌈 混搭", "🐱 萌宠", "✨ 吉卜力", "⭐ 自选"].enumerated() {
+            let p = PillButton(title: title, size: 8.4, weight: .semibold,
                                bg: NSColor(calibratedWhite: 1, alpha: 0.05),
                                activeBg: PanelTheme.accentGold.withAlphaComponent(0.36),
-                               radius: 7, height: 19, padX: 5)
-            p.onTap = { [weak app] in app?.selectRainBuddyPack(idx) }
+                               radius: 7, height: 19, padX: 4)
+            p.onTap = { [weak app, weak p] in
+                if idx == 3, let anchor = p {
+                    app?.openCustomCompanionMenu(from: anchor)
+                } else {
+                    app?.selectRainBuddyPack(idx)
+                }
+            }
             packPills.addArrangedSubview(p)
             rainBuddyPackPills.append(p)
         }

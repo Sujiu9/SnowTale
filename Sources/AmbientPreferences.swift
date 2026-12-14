@@ -71,6 +71,12 @@ final class AmbientPreference<Value>: AmbientPreferenceEntry {
         }
     }
 
+    convenience init(wrappedValue: [String], _ key: String) where Value == [String] {
+        self.init(key, initial: wrappedValue) { defaults, key in
+            defaults.stringArray(forKey: key)
+        }
+    }
+
     convenience init(wrappedValue: Value, _ key: String, resetIfMissing: Bool = false)
         where Value: RawRepresentable, Value.RawValue == Int {
         self.init(key, initial: wrappedValue, encode: { $0.rawValue }) { defaults, key in
@@ -131,7 +137,8 @@ extension Cfg {
     @AmbientPreference("st_rain_umbrella_on") static var rainUmbrellaEnabled = true
     @AmbientPreference("st_rain_umbrella_cnt", normalize: { max(0, min(Cfg.rainBuddyLimit, $0)) })
     static var rainUmbrellaCount = 3
-    @AmbientPreference("st_rain_buddy_pack", normalize: { max(0, min(2, $0)) }) static var rainBuddyPack = 0
+    @AmbientPreference("st_rain_buddy_pack", normalize: { max(0, min(3, $0)) }) static var rainBuddyPack = 0
+    @AmbientPreference("st_custom_companions") static var customCompanionIDs: [String] = ["minuet", "corgi", "ragdoll"]
     @AmbientPreference("st_rain_buddy_sfx") static var rainBuddySfxEnabled = true
     @AmbientPreference("st_rain_buddy_dock") static var rainBuddyDockEnabled = true
     @AmbientPreference("st_rain_flood_on") static var rainIdleFloodEnabled = true
@@ -174,7 +181,7 @@ extension Cfg {
         _ambientTheme, _focusAutoFade, _winterDisplayMode, _rainDisplayMode, _auroraDisplayMode,
         _auroraBrightness, _auroraHeight, _auroraSpeed, _auroraPalette, _auroraStars, _auroraMeteorRate,
         _auroraIdle, _auroraTrails, _auroraMoon, _auroraWhale, _auroraBuddies,
-        _rainUmbrellaEnabled, _rainUmbrellaCount, _rainBuddyPack, _rainBuddySfxEnabled, _rainBuddyDockEnabled,
+        _rainUmbrellaEnabled, _rainUmbrellaCount, _rainBuddyPack, _customCompanionIDs, _rainBuddySfxEnabled, _rainBuddyDockEnabled,
         _rainIdleFloodEnabled, _rainIdleFloodSeconds, _rainFloodPercent, _tideLifeEnabled,
         _rainLightningEnabled, _rainAudioEnabled, _rainAudioVolume, _rainFallSpeed,
         _targetFlakes, _flakeSizeScale, _windBias, _driftDepth, _snowOnWindows, _snowOnDock,

@@ -51,6 +51,7 @@ extension DesktopWorld {
         if showsWalkers {
             if rainWorldRoot.parent == nil { world.addChild(rainWorldRoot) }
             syncUmbrellaWalkersCount()
+            for u in umbrellaWalkers { u.applyThemeAccessory(Cfg.ambientTheme) }
         }
         if !Cfg.ambientTheme.isRain {
             clearRainEntities(keepWalkers: Cfg.ambientTheme.isAurora)

@@ -56,7 +56,7 @@ import SpriteKit
         let foot: CGFloat
         let head: CGFloat
         switch pet.species {
-        case .rain: (margin, foot, head) = (28, 2, 55)
+        case .rain, .custom: (margin, foot, head) = (28, 2, 55)
         case .winter: (margin, foot, head) = cancelling ? (16, 0, 52) : (0, 0, 40)
         }
         let parent = scene.companionParent(for: pet)

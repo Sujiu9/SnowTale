@@ -109,6 +109,7 @@ import SpriteKit
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Cfg.loadAmbientPrefs()
+        LocalCompanionStore.shared.reload()
         rebuildOverlays()
         guard !overlays.isEmpty else { return }
 

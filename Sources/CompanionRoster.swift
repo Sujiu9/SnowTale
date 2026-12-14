@@ -12,8 +12,24 @@ import SpriteKit
     var assigned: [CompanionSpecies]?
 
     static var rainSelection: [CompanionSpecies] {
-        let pack = RainSpecies.roster(Cfg.rainBuddyPack)
-        return (0..<Cfg.rainUmbrellaCount).map { .rain(pack[$0 % pack.count]) }
+        if Cfg.rainBuddyPack == 3 {
+            let resolved: [CompanionSpecies] = Cfg.customCompanionIDs.compactMap { id in
+                guard let sp = CompanionSpecies.resolveWalker(id: id) else { return nil }
+                if case .custom(let cid) = sp, LocalCompanionStore.shared.descriptor(for: cid) == nil {
+                    return nil
+                }
+                return sp
+            }
+            let pool = resolved.isEmpty ? [CompanionSpecies.rain(.minuet)] : resolved
+            return (0..<Cfg.rainUmbrellaCount).map { pool[$0 % pool.count] }
+        }
+        var pack: [CompanionSpecies] = RainSpecies.roster(Cfg.rainBuddyPack).map { .rain($0) }
+        if Cfg.rainBuddyPack == 0 {
+            for cid in LocalCompanionStore.shared.orderedIDs {
+                pack.append(.custom(cid))
+            }
+        }
+        return (0..<Cfg.rainUmbrellaCount).map { pack[$0 % pack.count] }
     }
 
     static var winterSelection: [CompanionSpecies] {
@@ -78,7 +94,7 @@ extension DesktopWorld {
     func companionParent(for pet: CompanionInstance) -> SKNode {
         switch pet.species {
         case .winter: return world
-        case .rain: return rainWorldRoot
+        case .rain, .custom: return rainWorldRoot
         }
     }
 
@@ -122,7 +138,7 @@ extension DesktopWorld {
         for pet in old.companions.candidates where pet.manuallyPlaced {
             switch pet.species {
             case .winter: guard Cfg.ambientTheme.isWinter else { continue }
-            case .rain: guard Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora else { continue }
+            case .rain, .custom: guard Cfg.ambientTheme.isRain || Cfg.ambientTheme.isAurora else { continue }
             }
             if let b = pet as? SnowBuddy {
                 b.ladderNode?.removeFromParent()
@@ -183,6 +199,12 @@ extension DesktopWorld {
                 b.root.isHidden = hasFullscreenApp
             case .rain(let kind):
                 spawnUmbrellaWalker(kind: kind, slots: selection.count)
+            case .custom(let id):
+                if let desc = LocalCompanionStore.shared.descriptor(for: id) {
+                    spawnCustomWalker(descriptor: desc, slots: selection.count)
+                } else {
+                    spawnUmbrellaWalker(kind: .minuet, slots: selection.count)
+                }
             }
             needed[species, default: 0] -= 1
             counts[species, default: 0] += 1

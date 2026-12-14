@@ -8,8 +8,11 @@ struct PersonalityProfile: Equatable {
     let sociability: CGFloat
     let laziness: CGFloat
 
-    static func `for`(_ species: CompanionSpecies) -> PersonalityProfile {
+    @MainActor static func `for`(_ species: CompanionSpecies) -> PersonalityProfile {
         switch species {
+        case .custom(let id):
+            return LocalCompanionStore.shared.descriptor(for: id)?.personality
+                ?? PersonalityProfile(energy: 0.65, curiosity: 0.78, sociability: 0.70, laziness: 0.35)
         case .rain(let kind):
             switch kind {
             case .minuet:      return PersonalityProfile(energy: 0.55, curiosity: 0.85, sociability: 0.75, laziness: 0.45)

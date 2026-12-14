@@ -414,9 +414,100 @@ extension AppDelegate {
     }
 
     func selectRainBuddyPack(_ idx: Int) {
-        Cfg.rainBuddyPack = max(0, min(2, idx))
+        Cfg.rainBuddyPack = max(0, min(3, idx))
         distributeWalkers()
         refreshAmbientUI()
+    }
+
+    func openCustomCompanionMenu(from anchor: NSView) {
+        Cfg.rainBuddyPack = 3
+        distributeWalkers()
+        refreshAmbientUI()
+
+        let menu = NSMenu()
+        let header = NSMenuItem(title: "勾选自选伙伴（可多选）", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+
+        let selected = Set(Cfg.customCompanionIDs)
+        for kind in RainSpecies.allCases {
+            let item = NSMenuItem(title: kind.displayName, action: #selector(toggleCustomCompanionItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = kind.identifier
+            item.state = selected.contains(kind.identifier) ? .on : .off
+            menu.addItem(item)
+        }
+
+        let imported = LocalCompanionStore.shared.orderedIDs
+        if !imported.isEmpty {
+            menu.addItem(.separator())
+            for cid in imported {
+                guard let desc = LocalCompanionStore.shared.descriptor(for: cid) else { continue }
+                let fullID = "custom:\(cid)"
+                let item = NSMenuItem(title: "🧩 \(desc.name)", action: #selector(toggleCustomCompanionItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = fullID
+                item.state = selected.contains(fullID) ? .on : .off
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        let importItem = NSMenuItem(title: "➕ 导入本地桌宠文件夹…", action: #selector(importLocalCompanionFolder), keyEquivalent: "")
+        importItem.target = self
+        menu.addItem(importItem)
+
+        let openDirItem = NSMenuItem(title: "📂 打开桌宠存放目录", action: #selector(openCompanionsDirectory), keyEquivalent: "")
+        openDirItem.target = self
+        menu.addItem(openDirItem)
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc func toggleCustomCompanionItem(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        var list = Cfg.customCompanionIDs
+        if let idx = list.firstIndex(of: id) {
+            if list.count > 1 { list.remove(at: idx) }
+        } else {
+            list.append(id)
+        }
+        Cfg.customCompanionIDs = list
+        Cfg.rainBuddyPack = 3
+        distributeWalkers()
+        refreshAmbientUI()
+    }
+
+    @objc func importLocalCompanionFolder() {
+        closeSettings()
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "导入桌宠"
+        panel.message = "选择包含 manifest.json 与 PNG 贴图的本地桌宠文件夹"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let desc = try LocalCompanionStore.shared.importFolder(from: url)
+            let fullID = "custom:\(desc.id)"
+            if !Cfg.customCompanionIDs.contains(fullID) {
+                Cfg.customCompanionIDs = Cfg.customCompanionIDs + [fullID]
+            }
+            Cfg.rainBuddyPack = 3
+            distributeWalkers()
+            refreshAmbientUI()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "导入桌宠失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @objc func openCompanionsDirectory() {
+        let dir = LocalCompanionStore.shared.ensureDirectoryExists()
+        NSWorkspace.shared.open(dir)
     }
 
     @objc func toggleRainBuddySfx() {

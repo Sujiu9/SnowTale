@@ -17,20 +17,33 @@ extension DesktopWorld {
     }
 
     func spawnUmbrellaWalker(kind: RainSpecies, slots: Int) {
+        let sx = nextWalkerSpawnX(slots: slots)
+        let u = UmbrellaWalker(style: kind.rawValue, x: sx, y: size.height + rnd(20, 90))
+        u.vy = -rnd(42, 62)
+        addCompanion(u)
+    }
+
+    func spawnCustomWalker(descriptor: CustomCompanionDescriptor, slots: Int) {
+        let sx = nextWalkerSpawnX(slots: slots)
+        let u = UmbrellaWalker(custom: descriptor, x: sx, y: size.height + rnd(20, 90))
+        u.vy = -rnd(42, 62)
+        addCompanion(u)
+    }
+
+    private func nextWalkerSpawnX(slots: Int) -> CGFloat {
         // 优先填补空位，阵容刚落地时不会都挤在同一段 Dock 上。
-        let stride = size.width / CGFloat(slots)
-        var sx = (CGFloat(Int.random(in: 0..<slots)) + 0.5) * stride
+        let count = max(1, slots)
+        let stride = size.width / CGFloat(count)
+        var sx = (CGFloat(Int.random(in: 0..<count)) + 0.5) * stride
         if !umbrellaWalkers.isEmpty {
             var best: CGFloat = -1
-            for i in 0..<slots {
+            for i in 0..<count {
                 let x = (CGFloat(i) + 0.5) * stride
                 let clearance = umbrellaWalkers.reduce(CGFloat.infinity) { min($0, abs($1.x - x)) }
                 if clearance > best { best = clearance; sx = x }
             }
         }
-        let u = UmbrellaWalker(style: kind.rawValue, x: sx, y: size.height + rnd(20, 90))
-        u.vy = -rnd(42, 62)
-        addCompanion(u)
+        return sx
     }
 
     func umbrellaAt(_ m: CGPoint) -> UmbrellaWalker? {

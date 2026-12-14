@@ -500,7 +500,6 @@ import SpriteKit
 
     let kind: RainSpecies
     var style: Int { kind.rawValue }
-    var gait: RainSpecies.Gait { kind.gait }
     let usesArtworkSprite: Bool
     let poses: [Pose: SKTexture]?
     let isQuadruped: Bool
@@ -555,6 +554,22 @@ import SpriteKit
     var waveAfterLand: Bool = false
     var doubleHopRemaining: Int = 0
     var floatyGlide: Bool = false
+    let customGaitOverride: RainSpecies.Gait?
+    var gait: RainSpecies.Gait { customGaitOverride ?? kind.gait }
+    var auroraAccessory: SKSpriteNode?
+
+    func applyThemeAccessory(_ theme: AmbientTheme) {
+        if theme.isAurora {
+            if auroraAccessory == nil {
+                let charm = CompanionAccessories.makeAuroraCharm()
+                umbrella.addChild(charm)
+                auroraAccessory = charm
+            }
+            auroraAccessory?.isHidden = false
+        } else {
+            auroraAccessory?.isHidden = true
+        }
+    }
 
     func stopChasing() {
         behavior = .walk
@@ -610,16 +625,31 @@ import SpriteKit
         reflectionSprite?.warpGeometry = warp
     }
 
-    init(style: Int, x: CGFloat, y: CGFloat) {
+    convenience init(style: Int, x: CGFloat, y: CGFloat) {
         let species = RainSpecies(rawValue: style) ?? .minuet
+        self.init(species: .rain(species), kind: species,
+                  isQuadruped: species.isQuadruped, carriesUmbrella: species.carriesUmbrella,
+                  gait: species.gait, customPoses: nil, x: x, y: y)
+    }
+
+    convenience init(custom: CustomCompanionDescriptor, x: CGFloat, y: CGFloat) {
+        self.init(species: .custom(custom.id), kind: .minuet,
+                  isQuadruped: custom.isQuadruped, carriesUmbrella: custom.carriesUmbrella,
+                  gait: custom.gait, customPoses: custom.poses, x: x, y: y)
+    }
+
+    private init(species companionSpecies: CompanionSpecies, kind: RainSpecies,
+                 isQuadruped: Bool, carriesUmbrella: Bool, gait: RainSpecies.Gait,
+                 customPoses: [Pose: SKTexture]?, x: CGFloat, y: CGFloat) {
         let root = SKNode(), body = SKNode()
         let direction: CGFloat = Bool.random() ? 1 : -1
-        self.kind = species
-        self.isQuadruped = species.isQuadruped
-        self.carriesUmbrella = species.carriesUmbrella
+        self.kind = kind
+        self.isQuadruped = isQuadruped
+        self.carriesUmbrella = carriesUmbrella
+        self.customGaitOverride = (customPoses != nil) ? gait : nil
         self.depthScale = rnd(0.95, 1.07)
         self.facingScale = direction
-        switch species.gait {
+        switch gait {
         case .waddle:   self.walkSpeed = rnd(22, 29)
         case .scurry:   self.walkSpeed = rnd(44, 56)
         case .skip:     self.walkSpeed = rnd(38, 48)
@@ -640,7 +670,7 @@ import SpriteKit
             self.shadowNode = nil
         }
 
-        if let poseTexs = Self.bundledPoses(for: species), let initial = poseTexs[.walkA] {
+        if let poseTexs = customPoses ?? Self.bundledPoses(for: kind), let initial = poseTexs[.walkA] {
             self.usesArtworkSprite = true
             self.poses = poseTexs
             self.tailNode = nil
@@ -669,7 +699,7 @@ import SpriteKit
             self.poses = nil
             self.artSprite = nil
             self.reflectionSprite = nil
-            let tex = Self.textures(for: species.rawValue)
+            let tex = Self.textures(for: kind.rawValue)
 
             let tail = SKSpriteNode(texture: tex.tail, size: tex.tailSize)
             tail.anchorPoint = tex.tailAnchor
@@ -708,8 +738,9 @@ import SpriteKit
 
         root.addChild(body)
         root.zPosition = 7.0 + (depthScale - 0.95) * 4.0
-        super.init(species: .rain(species), root: root, body: body, x: x, y: y, dir: direction)
+        super.init(species: companionSpecies, root: root, body: body, x: x, y: y, dir: direction)
         gliding = true
+        applyThemeAccessory(Cfg.ambientTheme)
     }
 }
 
