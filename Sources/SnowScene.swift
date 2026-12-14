@@ -199,7 +199,7 @@ final class SnowScene: SKScene {
     var rainEvapAcc: CGFloat = 0
 
     // 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗、小企鹅、小麋鹿、姜饼人、北极熊、圣诞小精灵）
-    enum BuddyKind: Int, CaseIterable { case puppy, penguin, reindeer, gingerbread, polarBear, elf }
+    typealias BuddyKind = WinterSpecies
     enum BuddyAction { case stroll, idle, throwBall, buildSnowman }
     final class SnowBuddy {
         let kind: BuddyKind

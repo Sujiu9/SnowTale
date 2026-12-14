@@ -544,32 +544,32 @@ private final class RainSynthState: @unchecked Sendable {
 
     func tapBuffer(style: Int) -> AVAudioPCMBuffer? {
         guard Cfg.rainBuddySfxEnabled else { return nil }
-        let key = abs(style) % Cfg.rainBuddyLimit
+        guard let key = RainSpecies(rawValue: style) else { return nil }
         // 每次点击加入轻微自然音高起伏，避免反复点同一只机械重复
         let jitter = Double.random(in: 0.95...1.05)
         let buf: AVAudioPCMBuffer?
         switch key {
-        case 6: // 乳白米努特：标志性“咕噜呼噜 + 奶凶低软咪呜～”（带 26Hz 喉咙呼噜震颤）
+        case .minuet: // 乳白米努特：标志性“咕噜呼噜 + 奶凶低软咪呜～”（带 26Hz 喉咙呼噜震颤）
             buf = self.synthMinuetTrillMeow(pitchScale: jitter)
-        case 7: // 蓝眼布偶猫：优雅悠长甜美“喵——呜～”（高音舒缓歌唱感）
+        case .ragdoll: // 蓝眼布偶猫：优雅悠长甜美“喵——呜～”（高音舒缓歌唱感）
             buf = self.synthRagdollSingingMeow(pitchScale: jitter)
-        case 9: // 草莓三花小猫：小奶猫双连脆叫“咪！咪呀～” + 项圈小金铃轻响
+        case .calico: // 草莓三花小猫：小奶猫双连脆叫“咪！咪呀～” + 项圈小金铃轻响
             buf = self.synthCalicoKittenChirp(pitchScale: jitter)
-        case 3:
+        case .tabby:
             buf = synthTabbyYawn(pitchScale: jitter)
-        case 10:
+        case .silverTabby:
             buf = synthSilverChirp(pitchScale: jitter)
-        case 8: // 短腿柯基：元气双连“汪！汪！”
+        case .corgi: // 短腿柯基：元气双连“汪！汪！”
             buf = self.synthCorgiBark(pitchScale: jitter)
-        case 0: // 波妞风红裙女孩：水花泡泡 + 欢快浪花铃声
+        case .girl: // 波妞风红裙女孩：水花泡泡 + 欢快浪花铃声
             buf = cached("ponyo_bubble") { self.synthPonyoSplashChime() }
-        case 1: // 龙猫风森林精灵：治愈系森林陶笛双音
+        case .forest: // 龙猫风森林精灵：治愈系森林陶笛双音
             buf = cached("totoro_ocarina") { self.synthTotoroOcarina() }
-        case 2: // 煤炭球小精灵：金平糖星星晶莹叮当雨
+        case .star: // 煤炭球小精灵：金平糖星星晶莹叮当雨
             buf = cached("soot_stars") { self.synthSootStarCandy() }
-        case 4: // 嫩芽小白兔精灵：Q 弹弹簧“啵嘤～” + 嫩叶风铃
+        case .rabbit: // 嫩芽小白兔精灵：Q 弹弹簧“啵嘤～” + 嫩叶风铃
             buf = cached("bunny_boing") { self.synthBunnyBoing() }
-        default: // 5 青蛙帽萌娃：俏皮水洼“呱啵～” + 溅水声
+        case .frog: // 青蛙帽萌娃：俏皮水洼“呱啵～” + 溅水声
             buf = cached("frog_ribbit") { self.synthFrogSplash() }
         }
         return buf

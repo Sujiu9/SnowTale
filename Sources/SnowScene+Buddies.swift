@@ -24,10 +24,7 @@ extension SnowScene {
             x = side < 0 ? min(size.width * 0.42, 68 + offset) : max(size.width * 0.58, size.width - 68 - offset)
             y = 0
         }
-        let speedMap: [BuddyKind: CGFloat] = [
-            .puppy: 46, .penguin: 38, .reindeer: 48, .gingerbread: 44, .polarBear: 40, .elf: 52
-        ]
-        let spd = (speedMap[kind] ?? 44) + rnd(-4, 5)
+        let spd = kind.baseSpeed + rnd(-4, 5)
         let dir: CGFloat = (nth % 2 == 0) ? (side < 0 ? 1 : -1) : (side < 0 ? -1 : 1)
         let (root, body, pawF) = makeBuddyNode(kind: kind)
         root.position = CGPoint(x: x, y: y)

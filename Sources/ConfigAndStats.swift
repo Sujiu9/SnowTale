@@ -254,7 +254,7 @@ enum Cfg {
         if ud.object(forKey: "st_auto_clear") != nil { autoClear = ud.bool(forKey: "st_auto_clear") }
         if ud.object(forKey: "st_snowballs_on") != nil { snowballsEnabled = ud.bool(forKey: "st_snowballs_on") }
         if ud.object(forKey: "st_buddy_on") != nil { dockBuddyEnabled = ud.bool(forKey: "st_buddy_on") }
-        if let savedCounts = ud.array(forKey: "st_buddy_counts") as? [Int], savedCounts.count == 6 {
+        if let savedCounts = ud.array(forKey: "st_buddy_counts") as? [Int], savedCounts.count == WinterSpecies.allCases.count {
             buddyCounts = savedCounts.map { max(0, min(3, $0)) }
         }
         if ud.object(forKey: "st_plow_style") != nil { plowStyle = max(0, min(3, ud.integer(forKey: "st_plow_style"))) }
@@ -352,7 +352,7 @@ enum Cfg {
     static var autoClear = true { didSet { persist("st_auto_clear", autoClear) } }
     static var snowballsEnabled = true { didSet { persist("st_snowballs_on", snowballsEnabled) } }
     static var dockBuddyEnabled = true { didSet { persist("st_buddy_on", dockBuddyEnabled) } }
-    static var buddyCounts: [Int] = [1, 1, 1, 1, 1, 1] { didSet { persist("st_buddy_counts", buddyCounts) } }
+    static var buddyCounts: [Int] = Array(repeating: 1, count: WinterSpecies.allCases.count) { didSet { persist("st_buddy_counts", buddyCounts) } }
     static var plowStyle = 0 { didSet { persist("st_plow_style", plowStyle) } }
     static var plowSpeedScale: CGFloat = 1.0 { didSet { persist("st_plow_speed", Double(plowSpeedScale)) } }
     static var plowLivePreview = true        // 调配模式：点击涂装配色时实时预览推车效果

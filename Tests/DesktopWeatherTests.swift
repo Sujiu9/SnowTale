@@ -85,6 +85,10 @@ struct DesktopWeatherTests {
         checkFullscreenWalkers()
         let mixed = UmbrellaWalker.roster(forPack: 0)
         let pets = UmbrellaWalker.roster(forPack: 1)
+        check(Set(mixed.compactMap(RainSpecies.init(rawValue:))) == Set(RainSpecies.allCases), "missing species")
+        check(RainSpecies.minuet.rawValue == 6 && RainSpecies.minuet.isQuadruped, "legacy Minuet mapping")
+        check(Set(WinterSpecies.allCases.map(\.identifier)).isDisjoint(with: RainSpecies.allCases.map(\.identifier)),
+              "winter/rain IDs must not alias")
         check(Set(mixed) == Set(0...10) && mixed.count == 11, "mixed roster should contain 11 unique companions")
         check(mixed.prefix(3) == [6, 3, 10] && pets.prefix(3) == [6, 3, 10], "new tabbies missing from first three")
         check(!UmbrellaWalker.roster(forPack: 2).contains(3), "retired character slot left in fantasy roster")
