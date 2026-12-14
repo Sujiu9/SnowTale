@@ -148,7 +148,18 @@ final class SnowScene: SKScene {
     var treeDragOffset = CGPoint.zero
     var meteorAcc: CGFloat = 18.0
     var snowfallEnabled = true
+    var playsFlightJingle = true
+    // AppKit 使用全局左下原点，窗口列表和 Dock 使用全局左上原点。
+    var desktopFrame = CGRect.zero
+    var displayBounds = CGRect.zero
+    var localMouse: CGPoint {
+        let m = NSEvent.mouseLocation
+        return CGPoint(x: m.x - desktopFrame.minX, y: m.y - desktopFrame.minY)
+    }
+    var assignedStyles: [Int]?
+    var destinationAt: ((CGPoint) -> SnowScene?)?
     var hasFullscreenApp = false
+    var hiddenForFullscreen: Bool { hasFullscreenApp && !Cfg.showOverFullscreen }
     var onFullscreenChange: ((Bool) -> Void)?
     var onDockStatusChange: (() -> Void)?
     var onAmbientStatusChange: (() -> Void)?
@@ -160,6 +171,7 @@ final class SnowScene: SKScene {
     var rainRippleTexture: SKTexture?
     let rainWorldRoot = SKNode()
     var rainFlood: RainFloodOverlay?
+    var nextDockVisit: CGFloat = 0
     var rainIdlePollAcc: CGFloat = 0
     var cachedRainIdleSeconds: Double = 0
     var mouseCaptureAcc: CGFloat = 0
@@ -175,7 +187,7 @@ final class SnowScene: SKScene {
     var umbrellaDragOffset = CGPoint.zero
     var umbrellaDragTarget = CGPoint.zero
     var umbrellaDragVel = CGVector.zero
-    var rainFishes: [RainFish] = []
+    private var missingMouseUpTime: CGFloat = 0
     var windowWetness: [Int: CGFloat] = [:]
     let lightningOverlay = SKSpriteNode()
     var lightningCooldown: CGFloat = 24.0
@@ -284,10 +296,9 @@ final class SnowScene: SKScene {
         setupWorldLayers()
         resetGround()
         rebuildGarlands()
-        setupBuddiesIfNeeded()
         rebuildTrees()
         syncWorldVisibility()
-        for _ in 0..<Cfg.effectiveTargetFlakes { spawnFlake(y: rnd(0, size.height)) }
+        // setupWorldLayers 已经按当前主题生成了粒子。
         pollWindows(dt: 1.0 / 60.0)
     }
 
@@ -487,7 +498,15 @@ final class SnowScene: SKScene {
     func applyFullscreenSceneVisibility(_ isFS: Bool) {
         if isFS {
             applyDockFrame(nil, error: "全屏应用中程序坞已隐藏", trusted: dockTracker.isTrusted)
-            draggedBuddy = nil
+            cancelInteractions()
+            // 窗口台面和 Dock 即将移除，先让站在上面的伙伴离开，避免悬空或继承遮挡状态。
+            for u in umbrellaWalkers where u.onDock || u.windowPile != nil {
+                u.onDock = false
+                u.windowPile = nil
+                u.root.isHidden = false
+                u.gliding = true
+                u.vy = -20
+            }
             cannonRoot.removeAllChildren()
             cannonRoot.isHidden = true
             for b in buddies {
@@ -557,8 +576,7 @@ final class SnowScene: SKScene {
     }
 
     override func update(_ currentTime: TimeInterval) {
-        if lastT == 0 { lastT = currentTime }
-        let dt = CGFloat(min(currentTime - lastT, 1.0 / 20.0))
+        let dt = CGFloat(lastT > 0 && currentTime > lastT ? min(currentTime - lastT, 1.0 / 20.0) : 1.0 / 60.0)
         lastT = currentTime
         t += dt
         pollAcc += dt
@@ -636,8 +654,14 @@ final class SnowScene: SKScene {
         }
         // 若拖拽中意外丢失 mouseUp（例如切换桌面、锁屏、快捷键切焦点），自动释放拖拽状态，防止透明层持续吃掉点击
         if NSEvent.pressedMouseButtons == 0 {
-            if let u = draggedUmbrella { u.dragging = false; u.gliding = true; draggedUmbrella = nil }
-            if draggedBuddy != nil { draggedBuddy = nil }
+            // 物理按键状态可能先于排队中的 mouseUp 更新，给正常点击留出事件派发时间。
+            if draggedUmbrella != nil || draggedBuddy != nil {
+                missingMouseUpTime += dt
+                if missingMouseUpTime > 0.12 {
+                    if draggedUmbrella != nil { moveUmbrella(to: umbrellaDragTarget, released: true) }
+                    if draggedBuddy != nil { moveWinterBuddy(to: buddyDragTarget, released: true) }
+                }
+            }
             if draggedTree != nil { draggedTree = nil }
             if let b = dragBall { b.dragging = false; dragBall = nil }
         }
@@ -645,8 +669,8 @@ final class SnowScene: SKScene {
             if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
             return
         }
-        let m = NSEvent.mouseLocation
-        let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(m) ?? false
+        let m = localMouse
+        let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(NSEvent.mouseLocation) ?? false
         if Cfg.ambientTheme.isRain {
             let capture = draggedUmbrella != nil || (!overPanel && umbrellaAt(m) != nil)
             if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
@@ -689,11 +713,17 @@ final class SnowScene: SKScene {
         let m = event.location(in: self)
         if Cfg.ambientTheme.isRain {
             if let u = umbrellaAt(m) {
+                // 在空中抓住时以当前可见位置为准，避免瞬间掉回起跳点。
+                u.y += u.body.position.y
+                u.body.position.y = 0
+                u.root.position.y = u.y
+                if u.isPassing { u.behavior = .walk }
                 u.dragging = true
                 u.gliding = false
                 u.windowPile = nil
                 u.onDock = false
                 draggedUmbrella = u
+                missingMouseUpTime = 0
                 umbrellaDownPos = m
                 umbrellaDragTarget = m
                 umbrellaDragVel = .zero
@@ -712,6 +742,7 @@ final class SnowScene: SKScene {
             buddy.vy = 0
             buddy.jellyWobbleT = 0.50
             draggedBuddy = buddy
+            missingMouseUpTime = 0
             buddyDownPos = m
             buddyDragTarget = m
             buddyDragVel = .zero
@@ -767,15 +798,145 @@ final class SnowScene: SKScene {
         dragVel = .zero
     }
 
+    func cancelInteractions() {
+        if let u = draggedUmbrella {
+            if u.root.parent !== rainWorldRoot {
+                u.root.removeFromParent()
+                rainWorldRoot.addChild(u.root)
+            }
+            u.x = max(28, min(size.width - 28, umbrellaDragTarget.x + umbrellaDragOffset.x))
+            u.y = max(2, min(size.height - 55, umbrellaDragTarget.y + umbrellaDragOffset.y))
+            u.root.position = CGPoint(x: u.x, y: u.y)
+            u.dragging = false
+            u.gliding = true
+            draggedUmbrella = nil
+        }
+        dragBall?.dragging = false
+        dragBall = nil
+        if let buddy = draggedBuddy {
+            if buddy.root.parent !== world {
+                buddy.root.removeFromParent()
+                world.addChild(buddy.root)
+            }
+            buddy.x = max(16, min(size.width - 16, buddy.x))
+            buddy.y = max(0, min(size.height - 52, buddy.y))
+            buddy.root.position = CGPoint(x: buddy.x, y: buddy.y)
+            buddy.body.zRotation = 0
+            buddy.falling = true
+            draggedBuddy = nil
+        }
+        draggedTree = nil
+        view?.window?.ignoresMouseEvents = true
+    }
+
+    // macOS 把整段拖动事件交给按下时的窗口。途中只换父节点，松手再转移所有权。
+    private func dragLocation(_ m: CGPoint) -> (scene: SnowScene, point: CGPoint) {
+        let global = CGPoint(x: desktopFrame.minX + m.x, y: desktopFrame.minY + m.y)
+        let destination = destinationAt?(global) ?? self
+        let point = CGPoint(x: global.x - destination.desktopFrame.minX, y: global.y - destination.desktopFrame.minY)
+        return (destination, point)
+    }
+
+    private func moveWinterBuddy(to m: CGPoint, released: Bool) {
+        guard let buddy = draggedBuddy, let index = buddies.firstIndex(where: { $0 === buddy }) else { return }
+        let (destination, point) = dragLocation(m)
+        buddyDragTarget = m
+        if buddy.root.parent !== destination.world {
+            buddy.root.removeFromParent()
+            destination.world.addChild(buddy.root)
+            destination.boostFocusVisibility()
+        }
+        let x = max(0, min(destination.size.width, point.x + buddyDragOffset.x))
+        let y = max(0, min(destination.size.height - 40, point.y + buddyDragOffset.y))
+        buddy.root.position = CGPoint(x: x, y: y)
+        guard released else { return }
+        draggedBuddy = nil
+        buddy.body.zRotation = 0
+        buddy.x = x
+        buddy.y = y
+        if destination !== self {
+            buddies.remove(at: index)
+            destination.buddies.append(buddy)
+            // 两边独立计时；旧屏幕的互动计时和攀爬、落点不能带到新屏幕。
+            buddy.cannonActiveUntil = -10
+            buddy.lastShotT = -10
+            buddy.lastThrowT = -10
+            buddy.lastTapT = -10
+            buddy.groundSide = x < destination.size.width / 2 ? -1 : 1
+        } else if hypot(m.x - buddyDownPos.x, m.y - buddyDownPos.y) < 8 && hypot(buddyDragVel.dx, buddyDragVel.dy) < 90 {
+            buddy.y = buddySurfaceBounds(for: buddy).topY
+            triggerBuddyReaction(buddy)
+            return
+        }
+        if (x <= 68 || x >= destination.size.width - 68) && y > 60 {
+            destination.attachBuddyToWall(buddy, side: x < destination.size.width * 0.5 ? -1 : 1)
+        } else {
+            buddy.prefersDock = false
+            buddy.windowPile = nil
+            buddy.falling = true
+            buddy.vx = max(-950, min(950, buddyDragVel.dx * 0.62))
+            buddy.vy = max(-550, min(880, buddyDragVel.dy * 0.62))
+            buddy.jellyWobbleT = 0.58
+        }
+    }
+
+    func moveUmbrella(to m: CGPoint, released: Bool) {
+        guard let u = draggedUmbrella, let index = umbrellaWalkers.firstIndex(where: { $0 === u }) else { return }
+        let (destination, point) = dragLocation(m)
+        if u.root.parent !== destination.rainWorldRoot {
+            u.root.removeFromParent()
+            destination.rainWorldRoot.addChild(u.root)
+        }
+        if !released {
+            umbrellaDragVel = CGVector(dx: (m.x - umbrellaDragTarget.x) * 30, dy: (m.y - umbrellaDragTarget.y) * 30)
+        }
+        umbrellaDragTarget = m
+        u.x = point.x + umbrellaDragOffset.x
+        u.y = point.y + umbrellaDragOffset.y
+        if released || !CGRect(origin: .zero, size: destination.size).contains(point) {
+            u.x = max(28, min(destination.size.width - 28, u.x))
+            u.y = max(2, min(destination.size.height - 55, u.y))
+        }
+        u.root.position = CGPoint(x: u.x, y: u.y)
+        guard released else { return }
+        draggedUmbrella = nil
+        u.dragging = false
+        if destination !== self {
+            umbrellaWalkers.remove(at: index)
+            assignedStyles?.remove(at: index)
+            destination.umbrellaWalkers.append(u)
+            destination.assignedStyles?.append(u.style)
+            destination.boostFocusVisibility()
+            for other in umbrellaWalkers {
+                if case .chaseBuddy = other.behavior { other.behavior = .walk }
+            }
+        }
+        u.gliding = true
+        u.vx = max(-360, min(360, umbrellaDragVel.dx * 0.45))
+        u.vy = max(-180, min(260, umbrellaDragVel.dy * 0.45))
+        u.dockCooldown = 0
+        if let dock = destination.rainDock, point.x >= dock.minX, point.x <= dock.maxX,
+           point.y >= dock.minY, point.y <= dock.maxY + 54 {
+            u.x = max(dock.minX + 18, min(dock.maxX - 18, u.x))
+            u.y = dock.maxY
+            u.root.position = CGPoint(x: u.x, y: u.y)
+            u.gliding = false
+            u.onDock = true
+            u.dockStay = rnd(14, 30)
+            u.behavior = .walk
+            u.vx = 0; u.vy = 0
+        }
+        BuddySFXEngine.shared.playUmbrellaWhoosh()
+    }
+
     override func mouseDragged(with event: NSEvent) {
         let m = event.location(in: self)
         if draggedUmbrella != nil {
-            umbrellaDragVel = CGVector(dx: (m.x - umbrellaDragTarget.x) * 30, dy: (m.y - umbrellaDragTarget.y) * 30)
-            umbrellaDragTarget = m
+            moveUmbrella(to: m, released: false)
             return
         }
         if draggedBuddy != nil {
-            buddyDragTarget = m
+            moveWinterBuddy(to: m, released: false)
             return
         }
         if let tr = draggedTree {
@@ -787,15 +948,13 @@ final class SnowScene: SKScene {
 
     override func mouseUp(with event: NSEvent) {
         if let u = draggedUmbrella {
-            draggedUmbrella = nil
-            u.dragging = false
             let m = event.location(in: self)
-            if hypot(m.x - umbrellaDownPos.x, m.y - umbrellaDownPos.y) < 8 {
+            if hypot(m.x - umbrellaDownPos.x, m.y - umbrellaDownPos.y) < 8 && u.root.parent === rainWorldRoot {
+                draggedUmbrella = nil
+                u.dragging = false
                 triggerUmbrellaReaction(u)
             } else {
-                u.gliding = true
-                u.vx = max(-360, min(360, umbrellaDragVel.dx * 0.45))
-                u.vy = max(-180, min(260, umbrellaDragVel.dy * 0.45))
+                moveUmbrella(to: m, released: true)
             }
             return
         }
@@ -852,26 +1011,8 @@ final class SnowScene: SKScene {
             }
             return
         }
-        if let buddy = draggedBuddy {
-            draggedBuddy = nil
-            buddy.body.zRotation = 0
-            let m = event.location(in: self)
-            let speed = hypot(buddyDragVel.dx, buddyDragVel.dy)
-            if hypot(m.x - buddyDownPos.x, m.y - buddyDownPos.y) < 8 && speed < 90 {
-                buddy.y = buddySurfaceBounds(for: buddy).topY
-                triggerBuddyReaction(buddy)
-            } else if (buddy.x <= 68 || buddy.x >= size.width - 68) && buddy.y > 60 {
-                // 拖拽到桌面左/右边缘松手：直接紧紧吸附到屏幕侧面，等一会儿自己跳下来
-                attachBuddyToWall(buddy, side: buddy.x < size.width * 0.5 ? -1 : 1)
-            } else {
-                // 甩飞抛出：带上惯性速度飞往桌面任意上方区域，下落时自动张开圣诞降落伞！
-                buddy.prefersDock = false
-                buddy.windowPile = nil
-                buddy.falling = true
-                buddy.vx = max(-950, min(950, buddyDragVel.dx * 0.62))
-                buddy.vy = max(-550, min(880, buddyDragVel.dy * 0.62))
-                buddy.jellyWobbleT = 0.58
-            }
+        if draggedBuddy != nil {
+            moveWinterBuddy(to: event.location(in: self), released: true)
             return
         }
         guard let b = dragBall else { return }
@@ -904,7 +1045,7 @@ final class SnowScene: SKScene {
         b.specks.zRotation -= (target.x - b.x) / b.r
         b.x = target.x
         b.y = target.y
-        lastMouse = NSEvent.mouseLocation
+        lastMouse = localMouse
     }
 
     /// A ball dropped just above another ball (that isn't already a full snowman) gets stacked on it
@@ -1048,7 +1189,7 @@ final class SnowScene: SKScene {
     }
 
     func updateRolling() {
-        let m = NSEvent.mouseLocation     // same coordinates as the scene (origin bottom-left of main screen)
+        let m = localMouse
         let dx = m.x - lastMouse.x
         lastMouse = m
 
@@ -1383,10 +1524,9 @@ final class SnowScene: SKScene {
 
     // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
     func pollWindows(dt: CGFloat) {
-        let H = size.height
         // Display bounds in the same top-left global coordinates CGWindowBounds uses,
         // so each window is size-checked against the screen it actually sits on
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
+        let myDisplay = displayBounds
         var displays: [CGRect] = []
         var dispCount: UInt32 = 0
         var dispIDs = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -1449,7 +1589,7 @@ final class SnowScene: SKScene {
                 let bidLower = bid.lowercased()
                 let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
                 let layer = layerN.intValue
-                let flippedRect = CGRect(x: b.minX, y: H - b.maxY, width: b.width, height: b.height)
+                let flippedRect = CGRect(x: b.minX - myDisplay.minX, y: myDisplay.maxY - b.maxY, width: b.width, height: b.height)
 
                 let isSystemChrome = bid == "com.apple.dock" || bid == "com.apple.controlcenter"
                     || bid == "com.apple.notificationcenterui" || bid == "com.apple.screencaptureui"
@@ -1486,7 +1626,7 @@ final class SnowScene: SKScene {
                 let keepExistingFS = hasFullscreenApp && t >= spaceGraceUntil
                 let isNativeFullscreen = b.width >= host.width * 0.99 && reachesBottom && reachesTop
                     && (b.height >= host.height * 0.99 || !autoHideDock || !dockWindowOnScreen || !menuBarVisible || keepExistingFS)
-                if isNativeFullscreen {
+                if isNativeFullscreen && host == myDisplay {
                     let isFinderDesktop = (bid == "com.apple.finder" || owner == "Finder" || owner == "访达") && menuBarVisible && dockWindowOnScreen
                     if !isFinderDesktop {
                         foundFullscreen = true
@@ -1612,10 +1752,10 @@ final class SnowScene: SKScene {
 
         // 鼠标靠近底部程序坞时加密轮询（~11Hz），让 Dock 放大时圣诞树与积雪丝滑跟随
         dockAcc += dt
-        let dockPollInterval: CGFloat = NSEvent.mouseLocation.y < 150 ? 0.09 : 0.45
+        let dockPollInterval: CGFloat = localMouse.y < 150 ? 0.09 : 0.45
         if dockAcc >= dockPollInterval {
             dockAcc = 0
-            if Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled { updateDock() }
+            if needsDockTracking { updateDock() }
         }
 
         computeOcclusion()
@@ -1623,6 +1763,12 @@ final class SnowScene: SKScene {
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
+    }
+
+    var needsDockTracking: Bool {
+        Cfg.snowOnDock || (Cfg.ambientTheme.isWinter
+            ? Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled
+            : Cfg.rainUmbrellaEnabled && Cfg.rainBuddyDockEnabled)
     }
 
     func updateDock() {
@@ -1633,9 +1779,13 @@ final class SnowScene: SKScene {
     }
 
     func applyDockFrame(_ f: CGRect?, error: String, trusted: Bool) {
-        guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
-        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && NSEvent.mouseLocation.y > 96
-        let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen) ? nil : f
+        guard needsDockTracking else { return }
+        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && localMouse.y > 96
+        let effectiveF = f.flatMap { frame -> CGRect? in
+            guard !hasFullscreenApp, !autoHiddenOffscreen,
+                  displayBounds.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+            return frame.offsetBy(dx: -displayBounds.minX, dy: -displayBounds.minY)
+        }
         var r: CGRect? = nil
         var glass: CGRect? = nil
         var estimated = false
@@ -1645,7 +1795,7 @@ final class SnowScene: SKScene {
             let rawBottomY = size.height - f.maxY
             let rawTopY = size.height - f.minY
             var glassTopY = rawTopY - 4.0
-            if let screen = NSScreen.screens.first {
+            if let screen = view?.window?.screen {
                 let reserved = screen.visibleFrame.minY - screen.frame.minY
                 if reserved > 10 && reserved <= rawTopY + 2 {
                     glassTopY = reserved - 4.0
@@ -1656,7 +1806,7 @@ final class SnowScene: SKScene {
                 let gRect = CGRect(x: f.minX, y: glassBottomY, width: f.width, height: max(12, glassTopY - glassBottomY))
                 // 鼠标悬停在 Dock 上触发图标放大时，若未开启“Dock 放大震落积雪”，保持积雪宽度稳定不裁边
                 if !Cfg.dockHoverDropSnow, dockRect != nil, dockGlassRect != nil {
-                    let m = NSEvent.mouseLocation
+                    let m = localMouse
                     if gRect.insetBy(dx: -36, dy: -26).contains(m) {
                         return
                     }
@@ -1675,7 +1825,7 @@ final class SnowScene: SKScene {
             } else {
                 status = "已忽略（不在屏幕底部或已自动隐藏），区域 = \(f)"
             }
-        } else if !hasFullscreenApp && !autoHiddenOffscreen && !trusted, let screen = NSScreen.screens.first {
+        } else if !hasFullscreenApp && !autoHiddenOffscreen && !trusted, let screen = view?.window?.screen {
             let reserved = screen.visibleFrame.minY - screen.frame.minY
             if reserved > 20 {
                 let estW = Self.estimateFullDockWidth(screenWidth: size.width)
@@ -1875,6 +2025,7 @@ final class SnowScene: SKScene {
 
     func stepFlakes(_ dt: CGFloat) {
         let isRain = Cfg.ambientTheme.isRain
+        let airFraction = isRain ? max(0, 1 - (rainFlood?.currentHeight ?? 0) / max(size.height, 1)) : 1
         let gust = (14 * sin(t * 0.11) + 9 * sin(t * 0.37 + 1.3) + 6 * sin(t * 0.9 + 0.4)) * Cfg.gustScale
         let wind = Cfg.windBias * 150 + gust
         var normal = 0
@@ -1913,10 +2064,10 @@ final class SnowScene: SKScene {
             }
 
             if !hasFullscreenApp && p.y < prevY {
-                // 雨日：雨滴打在撑伞小伙伴的小伞顶上也会弹起精致小水花！
+                // 只有仍在撑伞的角色会在伞顶拦截雨滴。
                 if isRain && Cfg.rainUmbrellaEnabled && !umbrellaWalkers.isEmpty {
-                    for u in umbrellaWalkers where !u.root.isHidden {
-                        let canopyY = u.y + 56
+                    for u in umbrellaWalkers where u.carriesUmbrella && !u.root.isHidden && !u.dragging {
+                        let canopyY = u.y + u.body.position.y + 56
                         if abs(p.x - u.x) < 24 && prevY >= canopyY && p.y < canopyY {
                             hitSurfaceY = canopyY
                             gone = true
@@ -2007,7 +2158,7 @@ final class SnowScene: SKScene {
         }
 
         if snowfallEnabled {
-            let deficit = min(14, Cfg.effectiveTargetFlakes - normal)
+            let deficit = min(14, Int(CGFloat(Cfg.effectiveTargetFlakes) * airFraction) - normal)
             if deficit > 0 { for _ in 0..<deficit { spawnFlake() } }
         }
     }

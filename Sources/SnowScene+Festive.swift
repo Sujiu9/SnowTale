@@ -35,7 +35,7 @@ extension SnowScene {
         guard Cfg.garlandsEnabled, Cfg.ambientTheme.isWinter, size.width > 120 else { return }
 
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
-        let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
+        let barBottomY = view?.window?.screen.map { $0.visibleFrame.maxY - desktopFrame.minY } ?? (size.height - 28)
         let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
@@ -51,7 +51,7 @@ extension SnowScene {
         let amp = 0.22 + Cfg.garlandTwinkle * 0.65
         let musicBoost: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : 1.0
 
-        let m = NSEvent.mouseLocation
+        let m = localMouse
         let mdx = m.x - lastGarlandMouse.x
         let mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
         lastGarlandMouse = m
@@ -108,7 +108,7 @@ extension SnowScene {
             wasMouseInDock = false
             return
         }
-        let m = NSEvent.mouseLocation
+        let m = localMouse
         // 光标进入 Dock 图标区（y 覆盖放大后上弹的图标高度，x 覆盖整个 Dock 宽度，排除正拖动雪球/伙伴/圣诞树）
         let inDock = (dragBall == nil && draggedBuddy == nil && draggedTree == nil)
             && m.y >= 0 && m.y <= dr.maxY + 18
@@ -319,12 +319,6 @@ extension SnowScene {
     }
 
     // MARK: 圣诞树装饰（Dock / 屏幕底部）
-
-    func setChristmasTrees(_ on: Bool, placement: Int) {
-        Cfg.christmasTreesEnabled = on
-        Cfg.christmasTreePlacement = placement
-        rebuildTrees()
-    }
 
     func rebuildTrees() {
         treeRoot.removeAllChildren()
@@ -1467,8 +1461,9 @@ extension SnowScene {
                 p.remove()
                 dockPile = nil
             }
-            if !Cfg.christmasTreesEnabled && !Cfg.dockBuddyEnabled {
+            if !needsDockTracking {
                 dockRect = nil
+                dockGlassRect = nil
             }
             dockIsEstimated = false
             computeOcclusion()
@@ -1520,7 +1515,7 @@ extension SnowScene {
         r.zPosition = 600
         world.addChild(r)
         reindeer = r
-        if Cfg.jingle {
+        if Cfg.jingle && playsFlightJingle {
             if withSanta {
                 Jingle.shared.playSantaArrival()
             } else {

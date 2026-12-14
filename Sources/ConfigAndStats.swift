@@ -144,7 +144,7 @@ enum AmbientTheme: Int, CaseIterable {
             return [
                 ("🏠", "窗顶流水", "💨", "甩落水珠"),
                 ("🏔️", "Dock 落雨", "🌧️", "倾盆暴雨"),
-                ("🌂", "撑伞伙伴", "🌂", "放飞伞友"),
+                ("🐾", "雨天伙伴", "🐾", "放飞伙伴"),
                 ("🌊", "空闲涨水", "🌊", "体验涨水"),
             ]
         }
@@ -167,17 +167,43 @@ enum AmbientTheme: Int, CaseIterable {
 
 // MARK: - 参数设置（随便改）
 
+enum WeatherDisplayMode: Int, CaseIterable {
+    case primary, secondary, all
+
+    var title: String {
+        switch self {
+        case .primary: return "主屏"
+        case .secondary: return "副屏"
+        case .all: return "全部屏幕"
+        }
+    }
+}
+
 enum Cfg {
     private static var isLoading = false
 
     static var ambientTheme: AmbientTheme = .winter { didSet { persist("st_world_kind", ambientTheme.rawValue) } }
     static var focusAutoFade = false { didSet { persist("st_focus_fade", focusAutoFade) } }
+    static var winterDisplayMode: WeatherDisplayMode = .primary { didSet { persist("st_winter_display", winterDisplayMode.rawValue) } }
+    static var rainDisplayMode: WeatherDisplayMode = .primary { didSet { persist("st_rain_display", rainDisplayMode.rawValue) } }
+    static var displayMode: WeatherDisplayMode {
+        get { ambientTheme.isWinter ? winterDisplayMode : rainDisplayMode }
+        set {
+            if ambientTheme.isWinter { winterDisplayMode = newValue } else { rainDisplayMode = newValue }
+        }
+    }
 
     // 雨日童话专属参数
+    static let rainBuddyLimit = 11
     static var rainUmbrellaEnabled = true { didSet { persist("st_rain_umbrella_on", rainUmbrellaEnabled) } }
     static var rainUmbrellaCount = 3 { didSet { persist("st_rain_umbrella_cnt", rainUmbrellaCount) } }
+    static var rainBuddyPack = 0 { didSet { persist("st_rain_buddy_pack", rainBuddyPack) } } // 0=混搭, 1=萌宠专场, 2=吉卜力
+    static var rainBuddySfxEnabled = true { didSet { persist("st_rain_buddy_sfx", rainBuddySfxEnabled) } }
+    static var rainBuddyDockEnabled = true { didSet { persist("st_rain_buddy_dock", rainBuddyDockEnabled) } }
     static var rainIdleFloodEnabled = true { didSet { persist("st_rain_flood_on", rainIdleFloodEnabled) } }
     static var rainIdleFloodSeconds = 20 { didSet { persist("st_rain_flood_sec", rainIdleFloodSeconds) } }
+    static var rainFloodPercent = 25 { didSet { persist("st_rain_flood_percent", rainFloodPercent) } }
+    static var tideLifeEnabled = true { didSet { persist("st_tide_life", tideLifeEnabled) } }
     static var rainLightningEnabled = true { didSet { persist("st_rain_lightning", rainLightningEnabled) } }
     static var rainAudioEnabled = false { didSet { persist("st_rain_audio_on", rainAudioEnabled) } }
     static var rainAudioVolume: Float = 0.55 { didSet { persist("st_rain_audio_vol", rainAudioVolume) } }
@@ -197,8 +223,17 @@ enum Cfg {
         }
         if ud.object(forKey: "st_focus_fade") != nil { focusAutoFade = ud.bool(forKey: "st_focus_fade") }
         if ud.object(forKey: "st_rain_umbrella_on") != nil { rainUmbrellaEnabled = ud.bool(forKey: "st_rain_umbrella_on") }
-        if ud.object(forKey: "st_rain_umbrella_cnt") != nil { rainUmbrellaCount = max(0, min(8, ud.integer(forKey: "st_rain_umbrella_cnt"))) }
+        if ud.object(forKey: "st_rain_umbrella_cnt") != nil { rainUmbrellaCount = max(0, min(rainBuddyLimit, ud.integer(forKey: "st_rain_umbrella_cnt"))) }
+        if ud.object(forKey: "st_rain_buddy_pack") != nil { rainBuddyPack = max(0, min(2, ud.integer(forKey: "st_rain_buddy_pack"))) }
+        if ud.object(forKey: "st_rain_buddy_sfx") != nil { rainBuddySfxEnabled = ud.bool(forKey: "st_rain_buddy_sfx") }
+        if ud.object(forKey: "st_rain_buddy_dock") != nil { rainBuddyDockEnabled = ud.bool(forKey: "st_rain_buddy_dock") }
+        winterDisplayMode = WeatherDisplayMode(rawValue: ud.integer(forKey: "st_winter_display")) ?? .primary
+        rainDisplayMode = WeatherDisplayMode(rawValue: ud.integer(forKey: "st_rain_display")) ?? .primary
         if ud.object(forKey: "st_rain_flood_on") != nil { rainIdleFloodEnabled = ud.bool(forKey: "st_rain_flood_on") }
+        if ud.object(forKey: "st_rain_flood_percent") != nil {
+            rainFloodPercent = max(5, min(100, ud.integer(forKey: "st_rain_flood_percent")))
+        }
+        if ud.object(forKey: "st_tide_life") != nil { tideLifeEnabled = ud.bool(forKey: "st_tide_life") }
         if ud.object(forKey: "st_rain_flood_sec") != nil {
             let v = ud.integer(forKey: "st_rain_flood_sec")
             rainIdleFloodSeconds = (v <= 0) ? 0 : max(10, v)
@@ -243,8 +278,15 @@ enum Cfg {
         ud.set(focusAutoFade, forKey: "st_focus_fade")
         ud.set(rainUmbrellaEnabled, forKey: "st_rain_umbrella_on")
         ud.set(rainUmbrellaCount, forKey: "st_rain_umbrella_cnt")
+        ud.set(rainBuddyPack, forKey: "st_rain_buddy_pack")
+        ud.set(rainBuddySfxEnabled, forKey: "st_rain_buddy_sfx")
+        ud.set(rainBuddyDockEnabled, forKey: "st_rain_buddy_dock")
+        ud.set(rainDisplayMode.rawValue, forKey: "st_rain_display")
+        ud.set(winterDisplayMode.rawValue, forKey: "st_winter_display")
         ud.set(rainIdleFloodEnabled, forKey: "st_rain_flood_on")
         ud.set(rainIdleFloodSeconds, forKey: "st_rain_flood_sec")
+        ud.set(rainFloodPercent, forKey: "st_rain_flood_percent")
+        ud.set(tideLifeEnabled, forKey: "st_tide_life")
         ud.set(rainLightningEnabled, forKey: "st_rain_lightning")
         ud.set(rainAudioEnabled, forKey: "st_rain_audio_on")
         ud.set(rainAudioVolume, forKey: "st_rain_audio_vol")

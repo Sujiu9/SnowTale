@@ -1,0 +1,549 @@
+import AppKit
+import SpriteKit
+
+// swiftc -target "$(uname -m)-apple-macos13.0" Sources/[A-Z]*.swift Tests/DesktopWeatherTests.swift -o /tmp/SnowTaleTests && /tmp/SnowTaleTests
+@main @MainActor
+struct DesktopWeatherTests {
+    static func check(_ condition: Bool, _ message: String) {
+        if !condition {
+            print("FAIL: \(message)")
+            exit(1)
+        }
+    }
+
+    // 四足跑姿的前爪可以交叠，但腹下应能分辨出两条后腿和前腿。
+    static func checkRunningPaws(_ style: Int) {
+        let file = "assets/rain_buddies/buddy3d_\(style)_0.png"
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
+              let image = NSBitmapImageRep(data: data) else {
+            check(false, "missing pet pose: \(file)")
+            return
+        }
+        var clearRows = 0
+        for y in 210...248 {
+            var width = 0, paws = 0
+            for x in 0..<image.pixelsWide {
+                if (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+                    width += 1
+                    if width == 8 { paws += 1 }
+                } else {
+                    width = 0
+                }
+            }
+            if paws == 3 || paws == 4 { clearRows += 1 }
+        }
+        check(clearRows >= 4, "missing distinct running paw in \(file): \(clearRows) clear rows")
+    }
+
+    static func checkFullscreenWalkers() {
+        let original = Cfg.showOverFullscreen
+        defer { Cfg.showOverFullscreen = original }
+        Cfg.showOverFullscreen = true
+        let scene = SnowScene(size: CGSize(width: 960, height: 640))
+        scene.assignedStyles = [6, 0, 4]
+        scene.syncWorldVisibility()
+        let pet = scene.umbrellaWalkers[0], child = scene.umbrellaWalkers[1]
+        pet.gliding = false
+        pet.x = 200; pet.y = 8; pet.dir = 1
+        pet.behaviorCooldown = 10; pet.mouseReactCooldown = 10
+        child.x = 650; child.y = 400; child.vy = -50
+        let dockGuest = scene.umbrellaWalkers[2]
+        dockGuest.gliding = false; dockGuest.onDock = true
+        dockGuest.x = 420; dockGuest.y = 100
+        dockGuest.root.isHidden = true
+        scene.hasFullscreenApp = true
+        scene.applyFullscreenSceneVisibility(true)
+        for _ in 0..<30 { scene.stepWorldLayers(1.0 / 60) }
+        check(pet.x > 205 && child.y < 390, "visible walkers froze on entering fullscreen")
+        check(!dockGuest.root.isHidden && !dockGuest.onDock && dockGuest.y < 100,
+              "companion stranded on hidden Dock")
+        scene.syncWorldVisibility()
+        check(!scene.rainWorldRoot.isHidden && scene.umbrellaWalkers.count == 3,
+              "fullscreen refresh cleared rain companions")
+        Cfg.showOverFullscreen = false
+        let pausedY = child.y
+        scene.syncUmbrellaWalkersCount()
+        scene.stepWorldLayers(1.0 / 60)
+        check(child.y == pausedY && scene.umbrellaWalkers.count == 3, "fullscreen avoidance lost or moved walkers")
+        Cfg.showOverFullscreen = true
+        scene.stepWorldLayers(1.0 / 60)
+        check(child.y < pausedY, "turning off avoidance did not resume walkers")
+        scene.hasFullscreenApp = false
+        scene.applyFullscreenSceneVisibility(false)
+        check(scene.umbrellaWalkers.first === pet && scene.umbrellaWalkers[1] === child,
+              "leaving fullscreen respawned companions")
+        print("PASS: fullscreen motion, avoidance, resume and roster preservation")
+    }
+
+    static func main() {
+        _ = NSApplication.shared
+        Cfg.ambientTheme = .rain
+        Cfg.rainBuddySfxEnabled = false
+        Cfg.rainIdleFloodEnabled = false
+        Cfg.rainLightningEnabled = false
+        Cfg.rainUmbrellaEnabled = true
+        checkFullscreenWalkers()
+        let mixed = UmbrellaWalker.roster(forPack: 0)
+        let pets = UmbrellaWalker.roster(forPack: 1)
+        check(Set(mixed) == Set(0...10) && mixed.count == 11, "mixed roster should contain 11 unique companions")
+        check(mixed.prefix(3) == [6, 3, 10] && pets.prefix(3) == [6, 3, 10], "new tabbies missing from first three")
+        check(!UmbrellaWalker.roster(forPack: 2).contains(3), "retired character slot left in fantasy roster")
+        for style in pets {
+            checkRunningPaws(style)
+            let cat = UmbrellaWalker(style: style, x: 128, y: 8)
+            check(!cat.carriesUmbrella, "phantom umbrella on pet \(style)")
+            check(cat.poses?.count == 2, "pets should load only run and jump for \(style)")
+            let run = cat.artSprite?.texture
+            cat.setPose(.jump)
+            check(cat.currentPose == .jump && cat.artSprite?.texture !== run, "missing airborne pose \(style)")
+            check(cat.artSprite?.texture === cat.reflectionSprite?.texture, "stale jumping reflection \(style)")
+            for ground in [UmbrellaWalker.Pose.walkB, .wave, .walkA] {
+                cat.setPose(ground)
+                check(cat.currentPose == .walkA && cat.artSprite?.texture === run, "extra pet pose \(style)")
+            }
+            let testScene = SnowScene(size: CGSize(width: 640, height: 400))
+            testScene.umbrellaWalkers = [cat]
+            cat.gliding = false
+            cat.mouseReactCooldown = 10
+            cat.behaviorCooldown = 10
+            testScene.stepWorldLayers(1.0 / 60)
+            let foot = cat.artSprite?.warpGeometry
+            for _ in 0..<10 { testScene.stepWorldLayers(1.0 / 60) }
+            check(foot != nil && cat.artSprite?.warpGeometry !== foot, "static running paws \(style)")
+            cat.hopVy = 70
+            testScene.stepWorldLayers(1.0 / 60)
+            check(cat.currentPose == .jump && cat.artSprite?.warpGeometry == nil, "run deformation leaked into jump \(style)")
+            for _ in 0..<30 { testScene.stepWorldLayers(1.0 / 60) }
+            check(cat.currentPose == .walkA && cat.artSprite?.texture === run, "did not resume running \(style)")
+            guard style == 3 || style == 10 else { continue }
+            check(BuddySFXEngine.shared.tapBuffer(style: style) == nil, "audio while muted")
+            Cfg.rainBuddySfxEnabled = true
+            let sound = BuddySFXEngine.shared.tapBuffer(style: style)!
+            let samples = UnsafeBufferPointer(start: sound.floatChannelData![0], count: Int(sound.frameLength))
+            check(samples.count == Int(44100 * (style == 3 ? 0.68 : 0.36)), "incorrect sound mapping")
+            check(samples.allSatisfy { $0.isFinite && abs($0) < 1 } && samples.contains { abs($0) > 0.07 }, "invalid audio")
+            Cfg.rainBuddySfxEnabled = false
+            testScene.triggerUmbrellaReaction(cat)
+            check(style == 3 ? abs(cat.vx) > 80 : cat.squash < 0, "missing distinct tabby reaction")
+        }
+        for style in [0, 1, 2, 4, 5] {
+            let other = UmbrellaWalker(style: style, x: 128, y: 8)
+            check(other.carriesUmbrella == (style == 0 || style == 5), "wrong umbrella collision for \(style)")
+            check(other.poses?.count == 4, "walking and greeting poses missing for \(style)")
+        }
+        print("PASS: five cats and corgi use run and jump, other companions keep four poses")
+        Cfg.rainUmbrellaCount = 11
+        Cfg.loadAmbientPrefs()
+        check(Cfg.rainUmbrellaCount == 11, "11-companion preference not restored")
+        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        scene.syncUmbrellaWalkersCount()
+        check(scene.umbrellaWalkers.count == 11, "unexpected roster")
+        let start = scene.umbrellaWalkers.map(\.x).sorted()
+        check(zip(start, start.dropFirst()).allSatisfy { $1 - $0 >= 90 }, "overlap at spawn")
+        for u in scene.umbrellaWalkers {
+            u.x = 640; u.y = 600
+            u.stepPhase = 0
+        }
+        for _ in 0..<180 { scene.stepWorldLayers(1.0 / 60) }
+        let airborne = scene.umbrellaWalkers.map(\.x).sorted()
+        check(zip(airborne, airborne.dropFirst()).allSatisfy { $1 - $0 >= 60 }, "gliding companions remained stacked")
+        for u in scene.umbrellaWalkers {
+            u.gliding = false
+            u.x = 640
+            u.y = 6
+            u.behavior = .waveAtYou(remaining: 8, duration: 8)
+            u.mouseReactCooldown = 10
+        }
+        for _ in 0..<180 { scene.stepWorldLayers(1.0 / 60) }
+        let xs = scene.umbrellaWalkers.map(\.x).sorted()
+        check(zip(xs, xs.dropFirst()).allSatisfy { $1 - $0 >= 60 }, "stationary companions remained stacked")
+        let left = scene.umbrellaWalkers.min { $0.x < $1.x }!
+        left.x = 34
+        left.dir = -1
+        left.behavior = .walk
+        left.behaviorCooldown = 10
+        for _ in 0..<60 { scene.stepWorldLayers(1.0 / 60) }
+        check(left.x > 40, "companion stuck at the left margin")
+        print("PASS: companion spacing")
+
+        Cfg.rainAudioEnabled = false
+        Cfg.rainUmbrellaCount = 5
+        Cfg.rainDisplayMode = .all
+        let delegate = AppDelegate()
+        delegate.rebuildOverlays()
+        let screens = NSScreen.screens
+        check(delegate.overlays.count == screens.count, "missing display overlay")
+        let scenes = delegate.overlays.map(\.scene)
+        check(scenes.flatMap(\.umbrellaWalkers).count == 5, "multiplied global count")
+        if scenes.count > 1 {
+            let a = scenes[0], b = scenes[1]
+            let u = a.umbrellaWalkers[0]
+            for (source, dest) in [(a, b), (b, a)] {
+                let x = dest.desktopFrame.minX + 120 - source.desktopFrame.minX
+                let y = dest.desktopFrame.minY + 220 - source.desktopFrame.minY
+                u.x = 400; u.y = 200
+                func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: source.view!.window!.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                source.mouseDown(with: event(.leftMouseDown, CGPoint(x: 405, y: 210)))
+                check(source.draggedUmbrella === u, "mouseDown did not select the companion")
+                source.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: x, y: y)))
+                check(u.root.parent === dest.rainWorldRoot, "drag preview on wrong display")
+                source.mouseUp(with: event(.leftMouseUp, CGPoint(x: x, y: y)))
+                scenes.forEach { $0.syncUmbrellaWalkersCount() }
+                check(hypot(u.x - 115, u.y - 210) < 0.01 && !u.dragging && u.gliding, "incorrect drop coordinates")
+                check(dest.umbrellaWalkers.contains { $0 === u }, "dragged object was replaced")
+                check(scenes.flatMap(\.umbrellaWalkers).count == 5, "lost or duplicated a walker")
+            }
+            print("PASS: live bidirectional drag on \(screens.count) screens")
+        }
+        // 只让一块屏幕进入全屏，验证避让与恢复不影响另一块屏幕。
+        let fullscreenOverlay = delegate.overlays[0]
+        let fullscreenScene = fullscreenOverlay.scene
+        let originalShow = Cfg.showOverFullscreen
+        Cfg.showOverFullscreen = true
+        fullscreenScene.hasFullscreenApp = true
+        fullscreenScene.onFullscreenChange?(true)
+        fullscreenScene.applyFullscreenSceneVisibility(true)
+        check(!fullscreenOverlay.view.isPaused && fullscreenOverlay.window.isVisible, "visible fullscreen overlay paused")
+        delegate.toggleShowOverFullscreen()
+        check(fullscreenOverlay.view.isPaused && !fullscreenOverlay.window.isVisible, "fullscreen avoidance ignored")
+        check(delegate.overlays.dropFirst().allSatisfy { $0.view.isPaused == $0.scene.hasFullscreenApp },
+              "fullscreen paused an unrelated display")
+        delegate.toggleShowOverFullscreen()
+        check(!fullscreenOverlay.view.isPaused && fullscreenOverlay.window.isVisible, "fullscreen overlay did not resume")
+        fullscreenScene.hasFullscreenApp = false
+        fullscreenScene.onFullscreenChange?(false)
+        fullscreenScene.applyFullscreenSceneVisibility(false)
+        Cfg.showOverFullscreen = originalShow
+        check(scenes.flatMap(\.umbrellaWalkers).count == 5, "fullscreen transition changed total count")
+        print("PASS: per-display fullscreen visibility and live avoidance toggle")
+        let center = NotificationCenter()
+        center.addObserver(delegate, selector: #selector(AppDelegate.suspendRendering), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(delegate, selector: #selector(AppDelegate.resumeRendering), name: NSWorkspace.didWakeNotification, object: nil)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        scenes.forEach { $0.isPaused = true }
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        check(delegate.overlays.allSatisfy { !$0.scene.isPaused && !$0.view.isPaused }, "stale pause after wake")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.65))
+        check(scenes.allSatisfy { $0.t > 0 }, "frames not advancing after wake")
+        delegate.stopRequested = true
+        delegate.suspendRendering()
+        delegate.resumeRendering()
+        check(delegate.overlays.allSatisfy { $0.view.isPaused && !$0.window.isVisible }, "manual pause ignored")
+        Cfg.rainDisplayMode = .secondary
+        delegate.rebuildOverlays()
+        check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[min(1, screens.count - 1)].frame, "secondary selection")
+        Cfg.rainDisplayMode = .primary
+        delegate.rebuildOverlays()
+        check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[0].frame, "primary selection")
+        print("PASS: display selection, wake and explicit pause")
+
+        Cfg.rainBuddySfxEnabled = true
+        let panel = delegate.buildSettingsView()
+        panel.setFrameSize(panel.fittingSize)
+        panel.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        let labels = descendants(panel).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        for name in ["🔔 小精灵音效", "Dock 散步", "潮水高度", "海洋生物", "主屏", "副屏", "全部屏幕"] {
+            guard let label = labels.first(where: { $0.stringValue == name }) else { check(false, "missing \(name)"); return }
+            let rect = label.convert(label.bounds, to: panel)
+            check(!rect.isEmpty && panel.bounds.contains(rect), "clipped \(name)")
+        }
+        let toggle = descendants(panel).compactMap { $0 as? ToggleSwitchView }.first { $0.toolTip?.contains("点击、打招呼") == true }
+        check(toggle?.isOn == true, "missing sound switch")
+        toggle?.onTap?()
+        check(toggle?.isOn == false && !Cfg.rainBuddySfxEnabled && !Cfg.rainAudioEnabled, "mute switch failed")
+        print("PASS: visible panel controls and sound switch, panel size \(panel.frame.size)")
+        guard let heightLabel = labels.first(where: { $0.stringValue == "潮水高度" }),
+              let slider = heightLabel.superview?.subviews.compactMap({ $0 as? FestiveSliderView }).first else {
+            check(false, "missing flood height control")
+            return
+        }
+        check(slider.bounds.width > 80 && !slider.isHiddenOrHasHiddenAncestor, "flood slider collapsed")
+        guard let creatures = labels.first(where: { $0.stringValue == "海洋生物" })?.superview?.subviews
+            .compactMap({ $0 as? ToggleSwitchView }).first else {
+            check(false, "missing fish/shrimp toggle")
+            return
+        }
+        if !creatures.isOn { creatures.onTap?() }
+        testTideAndDock(slider, creatures)
+
+        func chooseScreen(_ title: String) {
+            panel.setFrameSize(panel.fittingSize)
+            panel.layoutSubtreeIfNeeded()
+            let pills = descendants(panel).compactMap { $0 as? PillButton }.filter { pill in
+                !pill.isHiddenOrHasHiddenAncestor && descendants(pill).contains { ($0 as? NSTextField)?.stringValue == title }
+            }
+            check(pills.count == 1, "expected one visible \(title) button for \(Cfg.ambientTheme)")
+            let pill = pills[0]
+            check(panel.bounds.contains(pill.convert(pill.bounds, to: panel)), "screen selector clipped")
+            pill.onTap?()
+            check(pill.isSelectedState, "selection was not highlighted")
+        }
+
+        delegate.stopRequested = false
+        Cfg.dockBuddyEnabled = true
+        Cfg.buddyCounts = [1, 1, 1, 1, 1, 1]
+        Cfg.garlandsEnabled = true
+        Cfg.snowOnDock = true
+        delegate.selectAmbientTheme(.winter)
+        chooseScreen("主屏")
+        check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[0].frame, "winter primary")
+        chooseScreen("副屏")
+        check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[min(1, screens.count-1)].frame, "winter secondary")
+        chooseScreen("全部屏幕")
+        let winter = delegate.scenes
+        check(winter.count == screens.count && winter.flatMap(\.buddies).count == 6, "duplicated winter roster")
+        for (s, screen) in zip(winter, screens) {
+            check(s.garlandRoot.children.first?.position.y == screen.visibleFrame.maxY - screen.frame.minY, "garland offset")
+            check(s.ground?.width == screen.frame.width, "snow ground size")
+        }
+        if winter.count > 1 {
+            let a = winter[0], b = winter[1]
+            let dock = CGRect(x: b.displayBounds.minX + 120, y: b.displayBounds.maxY - 80, width: 500, height: 80)
+            for s in winter { s.applyDockFrame(dock, error: "", trusted: true) }
+            if !DockTracker.isAutoHideEnabled() {
+                check(a.dockPile == nil && b.dockPile != nil && b.dockGlassRect?.minX == 120, "Dock assigned to wrong screen")
+            }
+            let buddy = a.buddies[0]
+            for (source, dest) in [(a, b), (b, a)] {
+                buddy.x = 400; buddy.y = 200
+                let x = dest.desktopFrame.minX + 195 - source.desktopFrame.minX
+                let y = dest.desktopFrame.minY + 240 - source.desktopFrame.minY
+                func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                       windowNumber: source.view!.window!.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                source.mouseDown(with: event(.leftMouseDown, CGPoint(x: 405, y: 220)))
+                check(source.draggedBuddy === buddy, "winter mouseDown")
+                source.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: x, y: y)))
+                source.stepBuddies(1.0 / 60)
+                let preview = buddy.root.position
+                check(buddy.root.parent === dest.world && hypot(preview.x - 190, preview.y - 220) < 0.01, "winter drag preview")
+                source.mouseUp(with: event(.leftMouseUp, CGPoint(x: x, y: y)))
+                check(hypot(buddy.x - 190, buddy.y - 220) < 0.01 && buddy.falling, "winter drop")
+                check(dest.buddies.contains { $0 === buddy } && source.draggedBuddy == nil, "winter transfer")
+                source.stepBuddies(1.0 / 60)
+                check(winter.flatMap(\.buddies).count == 6, "winter buddy respawned on source")
+            }
+        }
+        delegate.adjustBuddy(.penguin, delta: -1)
+        check(!winter.flatMap(\.buddies).contains { $0.kind == .penguin }, "remove on secondary")
+        delegate.adjustBuddy(.penguin, delta: 1)
+        check(winter.flatMap(\.buddies).count == 6, "increase only once")
+        delegate.toggleDockBuddy()
+        check(winter.flatMap(\.buddies).isEmpty, "disable on all screens")
+        delegate.toggleDockBuddy()
+        check(winter.flatMap(\.buddies).count == 6, "restore total")
+        delegate.selectAmbientTheme(.rain)
+        check(delegate.overlays.count == 1 && delegate.scene.desktopFrame == screens[0].frame, "winter changed rain selection")
+        chooseScreen("副屏")
+        Cfg.loadAmbientPrefs()
+        delegate.selectAmbientTheme(.winter)
+        check(delegate.overlays.count == screens.count && Cfg.rainDisplayMode == .secondary, "independent persisted preferences")
+        print("PASS: winter screen buttons, per-display snow, Dock, garlands, bidirectional buddy transfer and independent preferences")
+        delegate.suspendRendering()
+        testWinterMotion()
+        testPassing()
+    }
+
+    static func testTideAndDock(_ slider: FestiveSliderView, _ creatures: ToggleSwitchView) {
+        Cfg.saveBattery = false
+        Cfg.rainIdleFloodEnabled = true
+        Cfg.rainIdleFloodSeconds = 15
+        Cfg.snowOnDock = false
+        Cfg.windBias = 0
+        let test = SnowScene(size: CGSize(width: 960, height: 720))
+        let flood = RainFloodOverlay(size: test.size)
+        test.rainFlood = flood
+        test.dockRect = CGRect(x: 130, y: 5, width: 700, height: 75)
+        let buddy = UmbrellaWalker(style: 6, x: 460, y: 8)
+        buddy.gliding = false
+        buddy.mouseReactCooldown = 300
+        buddy.behaviorCooldown = 300
+        test.umbrellaWalkers = [buddy]
+        func advance(_ seconds: Int) {
+            for _ in 0..<(seconds * 60) {
+                test.t += 1.0 / 60
+                test.stepWorldLayers(1.0 / 60)
+            }
+        }
+        Cfg.rainIdleFloodSeconds = 0
+        advance(5)
+        check(buddy.onDock && buddy.y == 79, "ground walker never climbed onto Dock independently of splash")
+        Cfg.rainBuddyDockEnabled = false
+        advance(3)
+        check(!buddy.onDock && buddy.y < 20, "disabled Dock walk should return to ground")
+        Cfg.rainBuddyDockEnabled = true
+        test.draggedUmbrella = buddy
+        buddy.dragging = true
+        test.moveUmbrella(to: CGPoint(x: 350, y: 50), released: true)
+        check(buddy.onDock && buddy.y == 79 && buddy.x == 350, "manual drop did not land on Dock")
+        slider.onChange?(100)
+        Cfg.loadAmbientPrefs()
+        flood.previewFloodActive = true
+        advance(6)
+        check(flood.currentHeight == test.size.height, "100% preview did not reach full screen")
+        check(flood.surfaceY(at: 100, time: 1) == 720 && flood.surfaceY(at: 450, time: 2) == 720, "exposed wave trough")
+        let fills = flood.root.children.compactMap { $0 as? SKSpriteNode }.filter { !$0.isHidden && $0.size == test.size }
+        check(fills.count == 2, "water layers do not cover the entire screen")
+        let animals = flood.life.swimmers
+        check(TideSpecies.allCases.count == 8, "expected all eight approved ocean companions")
+        for name in TideSpecies.allCases.map(\.rawValue) + ["reef", "shafts", "glints"] {
+            check(TideArtwork.load(name) != nil, "missing ocean texture: \(name)")
+        }
+        let poses = animals.map { $0.sprite.warpGeometry }
+        for _ in 0..<9 { test.stepWorldLayers(1.0 / 60) }
+        for (animal, pose) in zip(animals, poses) {
+            check(pose != nil && pose !== animal.sprite.warpGeometry, "static pose for \(animal.species)")
+            check(animal.art === TideArtwork.forSpecies(animal.species), "uncached ocean artwork")
+        }
+        check(animals.count > 5 && animals.contains { $0.y > 360 }, "fish stuck on bottom at high tide")
+        check(Set(animals.map(\.species)) == Set(TideSpecies.allCases), "missing tide species")
+        let shrimp = animals.first { $0.isShrimp }!
+        check(shrimp.y < 160, "shrimp should stay near bottom")
+        for animal in [shrimp, animals[0]] {
+            animal.x = 420
+            animal.escape = 0
+            animal.swim(dt: 1.0 / 60, time: 1, width: 960, height: 720,
+                        mouse: CGPoint(x: 400, y: animal.y), neighbors: animals)
+            check(animal.vx > 75 && animal.dir == (animal.isShrimp ? -1 : 1), "incorrect escape response")
+        }
+        Cfg.saveBattery = true
+        advance(1)
+        check(flood.life.swimmers.count < animals.count, "battery mode did not reduce the school")
+        Cfg.saveBattery = false
+        creatures.onTap?()
+        Cfg.loadAmbientPrefs()
+        advance(1)
+        check(!Cfg.tideLifeEnabled && flood.life.swimmers.isEmpty && flood.currentHeight == 720, "independent tide life switch")
+        check(animals.allSatisfy { $0.root.parent == nil }, "detached animals still on screen")
+        creatures.onTap?()
+        // 快游鱼应在相遇前让出水层，而不是等两张较大的贴图重叠后才开始分离。
+        let left = TideSwimmer(slot: 0, width: 900, height: 300)
+        let right = TideSwimmer(slot: 0, width: 900, height: 300)
+        left.x = 388; right.x = 512
+        left.y = 146; right.y = 147
+        left.dir = 1; right.dir = -1
+        let pair = [left, right]
+        for i in 0..<240 {
+            for swimmer in pair {
+                swimmer.swim(dt: 1.0 / 60, time: CGFloat(i) / 60, width: 900, height: 300, mouse: nil, neighbors: pair)
+            }
+            if abs(left.x - right.x) < 25 { check(abs(left.y - right.y) >= 36, "ocean sprites obscured each other") }
+        }
+        check(left.x > right.x, "ocean sprites did not pass")
+        check(!buddy.onDock && buddy.y + buddy.body.position.y + 68 <= test.size.height, "walker off screen at high tide")
+        buddy.vy = 195
+        buddy.gliding = true
+        advance(1)
+        check(buddy.y <= test.size.height - 68, "jump out of sight at high tide")
+        slider.onChange?(45)
+        advance(3)
+        check(abs(flood.currentHeight - 324) < 0.1, "live tide adjustment")
+        flood.previewFloodActive = false
+        Cfg.rainIdleFloodSeconds = 15
+        let other = CGSize(width: 1920, height: 1080)
+        for _ in 0..<900 { flood.step(dt: 1.0 / 60, time: 0, size: other, idleSeconds: 30, hasFullscreen: false) }
+        check(abs(flood.currentHeight - 486) < 0.1, "idle tide on a different screen")
+        for _ in 0..<180 { flood.step(dt: 1.0 / 60, time: 0, size: other, idleSeconds: 0, hasFullscreen: false) }
+        check(flood.currentHeight == 10, "tide did not drain")
+        check(flood.life.swimmers.isEmpty, "fish left on desktop after draining")
+        print("PASS: eight ocean species, texture loading, pose changes, depth, mouse escape, low power, toggle and cleanup")
+        slider.onChange?(25)
+        Cfg.rainIdleFloodEnabled = false
+        print("PASS: automatic Dock visit, full-height tide, live adjustment, persistence and per-screen idle tide")
+    }
+
+    static func testWinterMotion() {
+        Cfg.snowballsEnabled = false
+        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        let a = scene.spawnSingleBuddy(kind: .puppy, animatePop: false)
+        let b = scene.spawnSingleBuddy(kind: .penguin, animatePop: false)
+        a.x = 400; b.x = 430
+        a.speed = 56; b.speed = 36
+        for buddy in [a, b] {
+            buddy.dir = 1
+            buddy.timer = 5
+            buddy.peerCooldown = 0
+        }
+        for _ in 0..<60 { scene.stepBuddies(1.0 / 60) }
+        check(a.x > b.x && a.dir == 1 && b.dir == 1, "winter companions forced to turn around")
+        scene.dockRect = CGRect(x: 360, y: 0, width: 560, height: 72)
+        check(scene.buddySurfaceBounds(for: a).maxX > 1000, "locked in a corner when Dock snow is off")
+        print("PASS: winter overtaking without forced reversal or artificial ground boundary")
+    }
+
+    static func testPassing() {
+        Cfg.ambientTheme = .rain
+        Cfg.windBias = 0
+        Cfg.rainUmbrellaEnabled = true
+        Cfg.rainBuddySfxEnabled = false
+        let scene = SnowScene(size: CGSize(width: 1280, height: 720))
+        func walker(_ x: CGFloat, _ direction: CGFloat, _ speed: CGFloat) -> UmbrellaWalker {
+            let u = UmbrellaWalker(style: 3, x: x, y: 6)
+            u.gliding = false
+            u.stepPhase = 0
+            u.dir = direction
+            u.walkSpeed = speed
+            u.mouseReactCooldown = 300
+            u.behaviorCooldown = 300
+            u.greetCooldown = 0
+            return u
+        }
+        for heading: CGFloat in [-1, 1] {
+            let fast = walker(430, 1, 48), slow = walker(530, heading, 26)
+            scene.umbrellaWalkers = [fast, slow]
+            var overlapFrames = 0
+            for _ in 0..<180 {
+                scene.stepWorldLayers(1.0 / 60)
+                if abs(fast.x - slow.x) < 26 && abs(fast.body.position.y - slow.body.position.y) < 28 { overlapFrames += 1 }
+            }
+            check(fast.x > slow.x + 40 && fast.dir == 1 && slow.dir == heading, "blocked by encounter (heading \(heading))")
+            check(overlapFrames < 10, "overlap during pass")
+        }
+        let group = (0..<11).map { walker(90 + CGFloat($0) * 110, $0.isMultiple(of: 2) ? 1 : -1, CGFloat(30 + $0 * 2)) }
+        scene.umbrellaWalkers = group
+        var lo = group.map(\.x), hi = lo
+        for _ in 0..<(90 * 30) {
+            scene.t += 1.0 / 30
+            scene.stepWorldLayers(1.0 / 30)
+            for (i, u) in group.enumerated() {
+                lo[i] = min(lo[i], u.x)
+                hi[i] = max(hi[i], u.x)
+                check(u.x >= 28 && u.x <= 1252, "off screen during pass")
+            }
+        }
+        let spans = group.indices.map { Int(hi[$0] - lo[$0]) }
+        check(spans.allSatisfy { $0 >= 640 }, "confined to one region: \(spans)")
+        print("PASS: head-on passing, overtaking and 90s roaming, horizontal travel spans: \(spans)")
+        let mixed = (0..<11).map { i -> UmbrellaWalker in
+            let u = UmbrellaWalker(style: i, x: 90 + CGFloat(i) * 110, y: 6)
+            u.gliding = false
+            u.mouseReactCooldown = 300
+            return u
+        }
+        scene.umbrellaWalkers = mixed
+        lo = mixed.map(\.x); hi = lo
+        var passingFrames = 0
+        for _ in 0..<(90 * 30) {
+            scene.t += 1.0 / 30
+            scene.stepWorldLayers(1.0 / 30)
+            for (i, u) in mixed.enumerated() {
+                lo[i] = min(lo[i], u.x)
+                hi[i] = max(hi[i], u.x)
+                if u.isPassing { passingFrames += 1 }
+            }
+        }
+        let distances = mixed.indices.map { Int(hi[$0] - lo[$0]) }
+        let passingPercent = passingFrames * 100 / (90 * 30 * mixed.count)
+        print("90s with autonomous actions, spans: \(distances), passing: \(passingPercent)%")
+        check(passingPercent < 55 && distances.filter { $0 > 400 }.count >= 8, "too much passing or limited roaming")
+    }
+}

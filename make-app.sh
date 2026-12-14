@@ -25,6 +25,8 @@ if [ -d "assets/rain_buddies" ]; then
     mkdir -p "$APP/Contents/Resources/RainBuddies"
     cp -f assets/rain_buddies/*.png "$APP/Contents/Resources/RainBuddies/"
 fi
+mkdir -p "$APP/Contents/Resources/TideLife"
+cp assets/tide_life/*.png "$APP/Contents/Resources/TideLife/"
 if [ -f "assets/AppIcon.icns" ]; then
     cp -f "assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi

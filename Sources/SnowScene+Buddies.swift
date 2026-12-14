@@ -4,31 +4,6 @@ import SpriteKit
 extension SnowScene {
     // MARK: - 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗 / 小企鹅 / 小麋鹿 / 姜饼人 / 北极熊 / 小精灵）
 
-    func setupBuddiesIfNeeded() {
-        while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        if !Cfg.dockBuddyEnabled {
-            for b in buddies {
-                b.ladderNode?.removeFromParent()
-                b.parachuteNode?.removeFromParent()
-                b.root.removeAllActions()
-                b.root.removeFromParent()
-            }
-            buddies.removeAll()
-            draggedBuddy = nil
-            return
-        }
-        guard buddies.isEmpty else { return }
-        if Cfg.buddyCounts.reduce(0, +) == 0 {
-            Cfg.buddyCounts = Array(repeating: 1, count: BuddyKind.allCases.count)
-        }
-        for (idx, kind) in BuddyKind.allCases.enumerated() {
-            let cnt = max(0, min(3, Cfg.buddyCounts[idx]))
-            for nth in 0..<cnt {
-                spawnSingleBuddy(kind: kind, nth: nth, animatePop: false)
-            }
-        }
-    }
-
     @discardableResult
     func spawnSingleBuddy(kind: BuddyKind, nth: Int = 0, animatePop: Bool = true) -> SnowBuddy {
         let dockTop = dockPile?.topY ?? 0
@@ -70,45 +45,22 @@ extension SnowScene {
         return buddy
     }
 
-    /// 自由选择保留/移除某位圣诞伙伴，或增加更多同款伙伴（每种 0...3 位，总计最多 14 位）
-    func adjustBuddyCount(kind: BuddyKind, delta: Int) {
-        let idx = kind.rawValue
-        while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
-        guard Cfg.buddyCounts.indices.contains(idx) else { return }
-        if delta > 0 {
-            let total = Cfg.buddyCounts.reduce(0, +)
-            guard Cfg.buddyCounts[idx] < 3, total < 14 else { return }
-            if !Cfg.dockBuddyEnabled {
-                Cfg.dockBuddyEnabled = true
-                setupBuddiesIfNeeded()
-            }
-            let existing = buddies.filter { $0.kind == kind }.count
-            Cfg.buddyCounts[idx] = min(3, existing + 1)
-            spawnSingleBuddy(kind: kind, nth: existing, animatePop: true)
-        } else if delta < 0 {
-            guard Cfg.buddyCounts[idx] > 0 else { return }
-            Cfg.buddyCounts[idx] -= 1
-            if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
-                let b = buddies.remove(at: rmIdx)
-                if draggedBuddy === b { draggedBuddy = nil }
-                b.ladderNode?.removeFromParent()
-                b.parachuteNode?.removeFromParent()
-                spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 22), hearts: false)
-                b.root.removeAllActions()
-                b.root.run(.sequence([
-                    .group([.scale(to: 0.08, duration: 0.22), .fadeOut(withDuration: 0.22)]),
-                    .removeFromParent()
-                ]))
-            }
-            if Cfg.buddyCounts.reduce(0, +) == 0 {
-                Cfg.dockBuddyEnabled = false
-            }
+    func removeBuddy(kind: BuddyKind, animated: Bool) {
+        guard let index = buddies.lastIndex(where: { $0.kind == kind }) else { return }
+        let b = buddies.remove(at: index)
+        if draggedBuddy === b { draggedBuddy = nil }
+        b.ladderNode?.removeFromParent()
+        b.parachuteNode?.removeFromParent()
+        b.root.removeAllActions()
+        guard animated, b.root.parent === world else {
+            b.root.removeFromParent()
+            return
         }
-    }
-
-    func setDockBuddyEnabled(_ on: Bool) {
-        Cfg.dockBuddyEnabled = on
-        setupBuddiesIfNeeded()
+        spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 22), hearts: false)
+        b.root.run(.sequence([
+            .group([.scale(to: 0.08, duration: 0.22), .fadeOut(withDuration: 0.22)]),
+            .removeFromParent()
+        ]))
     }
 
     /// 创建 4 位原创圣诞冬季卡通伙伴（完全原创矢量绘制，零版权侵权风险）
@@ -396,13 +348,13 @@ extension SnowScene {
         if b.prefersDock, let d = dockPile, d.width > 60 {
             return (d, d.minX + 18, d.minX + d.width - 18, d.topY)
         }
-        if let dr = dockRect {
-            let safeSpan = min(148, size.width * 0.14)
+        // 只有能爬上去的 Dock 才分隔地面；左右可走范围由真实边界决定。
+        if let dr = dockRect, dockPile != nil {
             if b.groundSide < 0 {
-                let hi = max(62, min(safeSpan, dr.minX - 24))
+                let hi = max(62, dr.minX - 24)
                 return (ground, 28, hi, ground?.topY ?? 0)
             } else {
-                let lo = min(size.width - 62, max(size.width - safeSpan, dr.maxX + 24))
+                let lo = min(size.width - 62, dr.maxX + 24)
                 return (ground, lo, max(lo + 20, size.width - 28), ground?.topY ?? 0)
             }
         }
@@ -972,8 +924,7 @@ extension SnowScene {
 
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
-        setupBuddiesIfNeeded()
-        let m = NSEvent.mouseLocation
+        let m = localMouse
 
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
@@ -990,7 +941,7 @@ extension SnowScene {
                 }
                 b.x = target.x
                 b.y = target.y
-                b.root.position = target
+                // 速度在按下时的坐标系中计算，节点位置由拖拽事件按目标屏幕更新。
                 // QQ 弹弹果冻物理形变（随拖拽速度拉伸并叠加阻尼回弹）
                 let spd = hypot(buddyDragVel.dx, buddyDragVel.dy)
                 let stretch = min(0.30, spd / 1500.0)
@@ -1247,22 +1198,27 @@ extension SnowScene {
                 }
             }
 
-            // 3) 伙伴之间擦肩联动：打招呼冒爱心或互抛雪球
-            if b.peerCooldown <= 0 {
-                for other in buddies where other !== b && abs(other.y - b.y) < 25 && abs(other.x - b.x) < 32 {
+            // 3) 只让正在接近的一方起跳，另一方继续原来的动作和方向。
+            if b.peerCooldown <= 0 && b.action == .stroll && !b.falling {
+                for other in buddies where other !== b && other !== draggedBuddy && !other.falling &&
+                    other.peerCooldown <= 0 && other.wallSide == 0 && other.ladderProgress < 0 &&
+                    abs(other.y - b.y) < 25 {
+                    let ahead = (other.x - b.x) * b.dir
+                    let pace = other.action == .stroll ? other.speed * other.dir * b.dir : 0
+                    guard ahead >= 0, ahead < 46, b.speed - pace > 4 else { continue }
                     b.peerCooldown = rnd(10, 16)
                     other.peerCooldown = rnd(10, 16)
-                    b.dir = other.x >= b.x ? 1 : -1
-                    other.dir = -b.dir
                     spawnBurstParticles(at: CGPoint(x: (b.x + other.x) * 0.5, y: b.y + 32), hearts: true)
-                    if Cfg.snowballsEnabled && Bool.random() {
+                    if Cfg.snowballsEnabled && pace < 0 && Bool.random() {
                         buddyTossSnowball(b, towardX: other.x + b.dir * 80)
                     } else {
-                        if b.vy <= 1 { b.vy = 140; b.falling = true }
-                        if other.vy <= 1 { other.vy = 140; other.falling = true }
+                        b.vx = b.dir * (pace > 0 ? 220 : 145)
+                        b.vy = rnd(240, 275)
+                        b.falling = true
                     }
                     break
                 }
+                if b.falling { continue }
             }
 
             // 4) 与圣诞老人撒下的礼物互动：仅追逐当前所在台面可达的礼物（防边缘原地卡跑），可挂树或触发丰富互动动画！
@@ -1470,7 +1426,7 @@ extension SnowScene {
                 b.body.position.y = abs(sin(t * 3.2 + CGFloat(b.kind.rawValue))) * 1.0
                 b.body.zRotation = 0
                 if b.timer <= 0 {
-                    if Bool.random() { b.dir = -b.dir }
+                    if Double.random(in: 0...1) < 0.18 { b.dir = -b.dir }
                     b.action = .stroll
                     b.speed = rnd(36, 58)
                     b.timer = rnd(2.5, 5.5)

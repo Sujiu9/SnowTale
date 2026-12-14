@@ -2,8 +2,9 @@ import Cocoa
 import SpriteKit
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
-    var window: OverlayWindow!
-    var scene: SnowScene!
+    var overlays: [DesktopOverlay] = []
+    var scene: SnowScene { overlays[0].scene }
+    var scenes: [SnowScene] { overlays.map(\.scene) }
     var statusItem: NSStatusItem!
     var statusIconView: RotatingSnowflakeView?
     var settingsPanel: SettingsPanel?
@@ -13,9 +14,10 @@ import SpriteKit
     var fullscreenTimer: Timer?
     var idleTimer: Timer?
     let auroraSaver = AuroraScreensaverController()
-    var hiddenForFullscreen = false
+    var hiddenForFullscreen: Bool { !Cfg.showOverFullscreen && overlays.allSatisfy { $0.scene.hasFullscreenApp } }
     var stopRequested = false
-    var pauseGeneration = 0
+    var suspended = false
+    var recoveryGeneration = 0
     private var activityToken: NSObjectProtocol?
     private var lastStatusClickT: TimeInterval = 0
     private var speedPreviewTimer: Timer?
@@ -106,10 +108,17 @@ import SpriteKit
     private var rainLightningPill: PillButton?
     private var rainUmbrellaCountLabel: NSTextField?
     private var rainUmbrellaSwitch: ToggleSwitchView?
+    private var rainBuddyPackPills: [PillButton] = []
+    private var rainBuddySfxSwitch: ToggleSwitchView?
+    private var rainBuddyDockSwitch: ToggleSwitchView?
+    private var displayPills: [(WeatherDisplayMode, PillButton)] = []
     private var rainIdleFloodSwitch: ToggleSwitchView?
     private var rainFloodPills: [PillButton] = []
     private let rainFloodOptions: [Int] = [0, 15, 20, 45, 90]
     private var rainFloodPreviewPill: PillButton?
+    private var tideLifeSwitch: ToggleSwitchView?
+    private var rainFloodSlider: FestiveSliderView?
+    private var rainFloodValue: NSTextField?
     private var rainWindowFlowRowView: NSView?
     private var rainWindowFlowSwitch: ToggleSwitchView?
     private var rainDockRowView: NSView?
@@ -198,11 +207,11 @@ import SpriteKit
         do { try p.run(); p.waitUntilExit() } catch {}
     }
 
-    private func targetFrameRate() -> Int {
+    func targetFrameRate() -> Int {
         Cfg.saveBattery ? 30 : 60
     }
 
-    private func syncAppNapAssertion(active: Bool) {
+    func syncAppNapAssertion(active: Bool) {
         if active {
             if activityToken == nil {
                 activityToken = ProcessInfo.processInfo.beginActivity(
@@ -217,38 +226,8 @@ import SpriteKit
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Cfg.loadAmbientPrefs()
-        guard let screen = NSScreen.screens.first else { return }
-        window = OverlayWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                               backing: .buffered, defer: false)
-        window.hidesOnDeactivate = false
-        window.becomesKeyOnlyIfNeeded = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.sharingType = Cfg.allowScreenCapture ? .readOnly : .none
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-
-        let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        view.allowsTransparency = true
-        view.preferredFramesPerSecond = targetFrameRate()
-        view.ignoresSiblingOrder = true
-        scene = SnowScene(size: screen.frame.size)
-        scene.scaleMode = .resizeFill
-        scene.onFullscreenChange = { [weak self] isFS in
-            self?.handleFullscreenState(isFS)
-        }
-        scene.onDockStatusChange = { [weak self] in
-            if self?.settingsShown == true { self?.refreshSettingsView() }
-        }
-        scene.onAmbientStatusChange = { [weak self] in
-            if self?.settingsShown == true { self?.refreshAmbientUI() }
-        }
-        view.presentScene(scene)
-        window.contentView = view
-        window.setFrame(screen.frame, display: true)
-        window.orderFrontRegardless()
+        rebuildOverlays()
+        guard !overlays.isEmpty else { return }
 
         HolidayPlayer.shared.onStateChange = { [weak self] in
             if self?.settingsShown == true { self?.refreshMusicUI() }
@@ -259,7 +238,7 @@ import SpriteKit
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
         let ws = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             ws.addObserver(self, selector: #selector(suspendRendering), name: name, object: nil)
         }
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.didWakeNotification] {
@@ -267,12 +246,11 @@ import SpriteKit
         }
         ws.addObserver(self, selector: #selector(spaceChanged),
                        name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        syncAppNapAssertion(active: true)
         idleTimer = Timer.scheduledTimer(timeInterval: 5.0, target: self, selector: #selector(checkIdleScreensaver), userInfo: nil, repeats: true)
     }
 
     @objc func checkIdleScreensaver() {
-        guard Cfg.screensaverIdleSeconds > 0, !auroraSaver.isActive else { return }
+        guard !suspended, Cfg.screensaverIdleSeconds > 0, !auroraSaver.isActive else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         if idle >= Double(Cfg.screensaverIdleSeconds) {
             closeSettings()
@@ -286,118 +264,6 @@ import SpriteKit
         RainAudioEngine.shared.stop()
         auroraSaver.stop()
         Stats.shared.flush()
-    }
-
-    @objc func spaceChanged() {
-        scene.noteSpaceChange()
-        scene.dockAcc = 1.0
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        window.orderFrontRegardless()
-        (window.contentView as? SKView)?.isPaused = false
-        refreshStatusTitle()
-    }
-
-    @objc func suspendRendering() {
-        syncAppNapAssertion(active: false)
-        (window.contentView as? SKView)?.isPaused = true
-    }
-
-    @objc func resumeRendering() {
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        syncAppNapAssertion(active: true)
-        window.orderFrontRegardless()
-        (window.contentView as? SKView)?.isPaused = false
-        refreshStatusTitle()
-    }
-
-    func handleFullscreenState(_ isFullscreen: Bool) {
-        if !Cfg.showOverFullscreen && isFullscreen && !stopRequested {
-            guard !hiddenForFullscreen else { return }
-            hiddenForFullscreen = true
-            (window.contentView as? SKView)?.isPaused = true
-            window.orderOut(nil)
-            startFullscreenMonitor()
-            refreshStatusTitle()
-            if settingsShown { refreshSettingsView() }
-        } else if (!isFullscreen || Cfg.showOverFullscreen) && hiddenForFullscreen {
-            hiddenForFullscreen = false
-            stopFullscreenMonitor()
-            if !stopRequested {
-                scene.isPaused = false
-                (window.contentView as? SKView)?.isPaused = false
-                window.orderFrontRegardless()
-            }
-            refreshStatusTitle()
-            if settingsShown { refreshSettingsView() }
-        }
-    }
-
-    func startFullscreenMonitor() {
-        fullscreenTimer?.invalidate()
-        fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                let fs = self.detectFullscreenWindow()
-                if !fs || Cfg.showOverFullscreen {
-                    self.handleFullscreenState(fs)
-                }
-            }
-        }
-    }
-
-    func stopFullscreenMonitor() {
-        fullscreenTimer?.invalidate()
-        fullscreenTimer = nil
-    }
-
-    func detectFullscreenWindow() -> Bool {
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
-        let myPID = getpid()
-        let autoHideDock = DockTracker.isAutoHideEnabled()
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return false
-        }
-        var menuBarVisible = false
-        var dockWindowOnScreen = false
-        for w in info {
-            guard let layerN = w[kCGWindowLayer as String] as? NSNumber,
-                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
-                  let b = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
-            let onscreen = (w[kCGWindowIsOnscreen as String] as? Bool) ?? true
-            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-            let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
-            let layer = layerN.intValue
-            if onscreen && layer == 24 && alpha >= 0.5 && owner == "Window Server" && b.intersects(myDisplay) && b.minY <= myDisplay.minY + 2 {
-                menuBarVisible = true
-            } else if onscreen && layer == 20 && (owner == "Dock" || owner == "程序坞") && b.intersects(myDisplay) {
-                dockWindowOnScreen = true
-            }
-        }
-        let notchSafeTop = max(56.0, myDisplay.height * 0.055)
-        for w in info {
-            guard let layerN = w[kCGWindowLayer as String] as? NSNumber, layerN.intValue == 0,
-                  let pidN = w[kCGWindowOwnerPID as String] as? NSNumber, pidN.int32Value != myPID,
-                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
-                  let b = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
-            if let onscreen = w[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
-            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-            if alpha < 0.05 { continue }
-            let reachesBottom = b.maxY >= myDisplay.maxY - 2.0
-            let reachesTop = (b.minY - myDisplay.minY) <= notchSafeTop
-            let isNativeFS = b.intersects(myDisplay) && b.width >= myDisplay.width * 0.99 && reachesBottom && reachesTop
-                && (b.height >= myDisplay.height * 0.99 || !autoHideDock || !dockWindowOnScreen || !menuBarVisible)
-            if isNativeFS {
-                let app = NSRunningApplication(processIdentifier: pidN.int32Value)
-                let bid = app?.bundleIdentifier ?? ""
-                let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
-                let isDesktopShell = ((bid == "com.apple.finder" || owner == "Finder" || owner == "访达") && menuBarVisible && dockWindowOnScreen)
-                    || bid == "com.apple.dock" || bid.contains("wallpaper") || bid == "com.apple.WindowManager"
-                    || bid == "com.apple.screencaptureui" || bid.lowercased().contains("quicklook")
-                    || owner == "Dock" || owner == "程序坞" || owner == "Wallpaper"
-                if !isDesktopShell && (app?.activationPolicy == .regular || app == nil) { return true }
-            }
-        }
-        return false
     }
 
     // MARK: - 菜单栏图标与设置面板
@@ -476,6 +342,11 @@ import SpriteKit
         captureItem.target = self
         menu.addItem(captureItem)
 
+        let sfxItem = NSMenuItem(title: "🔔 雨日小精灵音效", action: #selector(toggleRainBuddySfx), keyEquivalent: "")
+        sfxItem.target = self
+        sfxItem.state = Cfg.rainBuddySfxEnabled ? .on : .off
+        menu.addItem(sfxItem)
+
         menu.addItem(.separator())
         for theme in AmbientTheme.allCases {
             let mark = (theme == Cfg.ambientTheme) ? "✓ " : ""
@@ -511,7 +382,7 @@ import SpriteKit
     @objc func toggleAllowScreenCaptureAction() {
         Cfg.allowScreenCapture.toggle()
         Cfg.saveAmbientPrefs()
-        window.sharingType = Cfg.allowScreenCapture ? .readOnly : .none
+        for overlay in overlays { overlay.window.sharingType = Cfg.allowScreenCapture ? .readOnly : .none }
     }
 
     func openSettings() {
@@ -567,7 +438,7 @@ import SpriteKit
             self.closeSettings()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseDown) { [weak self] event in
-            if let self = self, self.settingsShown, let w = event.window, w === self.window {
+            if let self = self, self.settingsShown, let w = event.window, self.overlays.contains(where: { w === $0.window }) {
                 self.closeSettings()
             }
             return event
@@ -658,7 +529,33 @@ import SpriteKit
         return (chip, num)
     }
 
+    private func addDisplayRow(to stack: NSStackView) {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
+        row.addArrangedSubview(makeLabel("显示屏", size: 9.5, color: PanelTheme.subText))
+        for mode in WeatherDisplayMode.allCases {
+            let pill = PillButton(title: mode.title, size: 9.5, weight: .semibold,
+                                  bg: NSColor(calibratedWhite: 1, alpha: 0.06),
+                                  activeBg: PanelTheme.accentCyan.withAlphaComponent(0.36),
+                                  radius: 7, height: 20, padX: 8)
+            pill.toolTip = mode == .all ? "伙伴总数不变，可按住伙伴拖到另一块屏幕" : "雨雪分别记忆，只有一块屏幕时自动使用主屏"
+            pill.onTap = { [weak self] in
+                guard let self, Cfg.displayMode != mode else { return }
+                Cfg.displayMode = mode
+                self.rebuildOverlays()
+                self.refreshAmbientUI()
+            }
+            row.addArrangedSubview(pill)
+            displayPills.append((mode, pill))
+        }
+        stack.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+    }
+
     func buildSettingsView() -> NSView {
+        displayPills.removeAll()
         let outer = PanelBackdropView(frame: .zero)
         panelBackdrop = outer
 
@@ -987,6 +884,7 @@ import SpriteKit
         let partyTag = makeLabel("🎅 圣诞伙伴与装饰", size: 11, weight: .bold, color: PanelTheme.accentGold)
         partyTag.setContentHuggingPriority(.required, for: .vertical)
         partyStack.addArrangedSubview(partyTag)
+        addDisplayRow(to: partyStack)
 
         let deerTop = NSStackView()
         deerTop.orientation = .horizontal
@@ -1095,13 +993,13 @@ import SpriteKit
         partyCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
         partyCardView = partyCard
 
-        // 3B-alt. 雨日童话专属卡片（窗外雨声合成器 + 远雷闪电 + 撑伞伙伴 + 空闲涨水游鱼）
+        // 3B-alt. 雨日童话专属卡片（窗外雨声合成器 + 远雷闪电 + 雨天伙伴 + 空闲涨水游鱼）
         let rainCard = CardView()
         let rainStack = NSStackView()
         rainStack.orientation = .vertical
         rainStack.alignment = .leading
-        rainStack.spacing = 8.0
-        rainStack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        rainStack.spacing = 6.5
+        rainStack.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
         rainStack.translatesAutoresizingMaskIntoConstraints = false
         rainStack.setHuggingPriority(.required, for: .vertical)
         rainCard.addSubview(rainStack)
@@ -1130,9 +1028,6 @@ import SpriteKit
         rainStack.addArrangedSubview(rsHeader)
         rsHeader.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
-        let rsSub = makeLabel("实时算法合成雨声，随雨势强弱自然变化", size: 8.8, color: PanelTheme.subText)
-        rainStack.addArrangedSubview(rsSub)
-
         let rVolRow = NSStackView()
         rVolRow.orientation = .horizontal
         rVolRow.alignment = .centerY
@@ -1150,6 +1045,37 @@ import SpriteKit
         rVolRow.addArrangedSubview(rVolHi)
         rainStack.addArrangedSubview(rVolRow)
         rVolRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
+
+        let sfxRow = NSStackView()
+        sfxRow.orientation = .horizontal
+        sfxRow.alignment = .centerY
+        sfxRow.spacing = 5
+        let sfxSw = ToggleSwitchView()
+        sfxSw.onTint = PanelTheme.accentGold
+        sfxSw.setSymbol("bell.fill")
+        sfxSw.isOn = Cfg.rainBuddySfxEnabled
+        sfxSw.toolTip = "控制点击、打招呼、落水和拖拽音效，不影响雨声与远雷"
+        sfxSw.onTap = { [weak self] in self?.toggleRainBuddySfx() }
+        rainBuddySfxSwitch = sfxSw
+        let sfxSp = NSView(); sfxSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        sfxRow.addArrangedSubview(makeLabel("🔔 小精灵音效", size: 10.2, weight: .semibold, color: PanelTheme.accentGold))
+        sfxRow.addArrangedSubview(sfxSw)
+        sfxRow.addArrangedSubview(sfxSp)
+        let dockWalk = ToggleSwitchView()
+        dockWalk.onTint = PanelTheme.accentMint
+        dockWalk.setSymbol("pawprint.fill")
+        dockWalk.isOn = Cfg.rainBuddyDockEnabled
+        dockWalk.toolTip = "伙伴会主动跳上底部 Dock 散步，也可以拖上去。与落雨溅水开关独立。"
+        dockWalk.onTap = { [weak self] in
+            Cfg.rainBuddyDockEnabled.toggle()
+            self?.scenes.forEach { $0.dockAcc = 1 }
+            self?.refreshAmbientUI()
+        }
+        rainBuddyDockSwitch = dockWalk
+        sfxRow.addArrangedSubview(makeLabel("Dock 散步", size: 10.2, weight: .semibold))
+        sfxRow.addArrangedSubview(dockWalk)
+        rainStack.addArrangedSubview(sfxRow)
+        sfxRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
         let thunderRow = NSStackView()
         thunderRow.orientation = .horizontal
@@ -1177,12 +1103,12 @@ import SpriteKit
         rainStack.addArrangedSubview(thunderRow)
         thunderRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
-        // 撑伞小伙伴总开关 + 数量调节（一键开关，不再强行常驻）
+        // 雨天伙伴总开关 + 数量调节
         let umbRow = NSStackView()
         umbRow.orientation = .horizontal
         umbRow.alignment = .centerY
         umbRow.spacing = 4.5
-        let umbLbl = makeLabel("🌂 撑伞伙伴（3位）", size: 10.2, weight: .semibold)
+        let umbLbl = makeLabel("🐾 雨天伙伴（3位）", size: 10.2, weight: .semibold)
         rainUmbrellaCountLabel = umbLbl
         let umbSp = NSView(); umbSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let umbMinus = PillButton(title: "−", size: 10.5, weight: .bold, bg: NSColor(calibratedWhite: 1, alpha: 0.08), radius: 7, height: 20)
@@ -1191,7 +1117,7 @@ import SpriteKit
         umbPlus.onTap = { [weak self] in self?.adjustUmbrellaCount(1) }
         let umbSw = ToggleSwitchView()
         umbSw.onTint = PanelTheme.accentGold
-        umbSw.setSymbol("umbrella.fill")
+        umbSw.setSymbol("pawprint.fill")
         umbSw.isOn = Cfg.rainUmbrellaEnabled
         umbSw.onTap = { [weak self] in self?.toggleRainUmbrellas() }
         rainUmbrellaSwitch = umbSw
@@ -1203,8 +1129,32 @@ import SpriteKit
         rainStack.addArrangedSubview(umbRow)
         umbRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
-        let umbHint = makeLabel("8款吉卜力伙伴 · 点击互动 · 拖起滑翔", size: 8.6, color: PanelTheme.subText)
-        rainStack.addArrangedSubview(umbHint)
+        let packRow = NSStackView()
+        packRow.orientation = .horizontal
+        packRow.alignment = .centerY
+        packRow.spacing = 4
+        let packLbl = makeLabel("阵容", size: 9.2, color: PanelTheme.subText)
+        packLbl.setContentHuggingPriority(.required, for: .horizontal)
+        packRow.addArrangedSubview(packLbl)
+        let packPills = NSStackView()
+        packPills.orientation = .horizontal
+        packPills.distribution = .fillEqually
+        packPills.spacing = 4
+        rainBuddyPackPills.removeAll()
+        for (idx, title) in ["🌈 混搭", "🐱 萌宠", "✨ 吉卜力"].enumerated() {
+            let p = PillButton(title: title, size: 8.8, weight: .semibold,
+                               bg: NSColor(calibratedWhite: 1, alpha: 0.05),
+                               activeBg: PanelTheme.accentGold.withAlphaComponent(0.36),
+                               radius: 7, height: 19, padX: 5)
+            p.onTap = { [weak self] in self?.selectRainBuddyPack(idx) }
+            packPills.addArrangedSubview(p)
+            rainBuddyPackPills.append(p)
+        }
+        packRow.addArrangedSubview(packPills)
+        rainStack.addArrangedSubview(packRow)
+        packRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
+
+        addDisplayRow(to: rainStack)
 
         // 底部水洼与空闲涨水总开关（关闭即彻底隐藏底部水面，不强行常驻）
         let floodHeader = NSStackView()
@@ -1250,14 +1200,51 @@ import SpriteKit
         rainStack.addArrangedSubview(floodIntRow)
         floodIntRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
-        let floodBtn = PillButton(title: "🌊 体验涨水游鱼（再点退潮）", size: 10, weight: .semibold,
+        let heightRow = NSStackView()
+        heightRow.orientation = .horizontal
+        heightRow.alignment = .centerY
+        heightRow.spacing = 6
+        let tide = FestiveSliderView(min: 5, max: 100, value: Double(Cfg.rainFloodPercent),
+                                     symbol: "water.waves", colors: [PanelTheme.accentCyan, PanelTheme.accentMint],
+                                     iconTint: NSColor(calibratedRed: 0.08, green: 0.34, blue: 0.56, alpha: 1))
+        tide.toolTip = "相对各自屏幕的高度，100% 覆盖全屏。可在体验涨水时实时调节。"
+        let value = makeLabel("\(Cfg.rainFloodPercent)%", size: 10, weight: .semibold, color: PanelTheme.accentCyan)
+        value.alignment = .right
+        value.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        tide.onChange = { [weak value] number in
+            Cfg.rainFloodPercent = max(5, min(100, Int(number.rounded())))
+            value?.stringValue = "\(Cfg.rainFloodPercent)%"
+        }
+        rainFloodSlider = tide
+        rainFloodValue = value
+        heightRow.addArrangedSubview(makeLabel("潮水高度", size: 9.5, color: PanelTheme.subText))
+        heightRow.addArrangedSubview(tide)
+        heightRow.addArrangedSubview(value)
+        rainStack.addArrangedSubview(heightRow)
+        heightRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
+
+        let floodBtn = PillButton(title: "🌊 预览涨潮", size: 10, weight: .semibold,
                                   bg: PanelTheme.accentCyan.withAlphaComponent(0.24),
                                   activeBg: PanelTheme.accentMint.withAlphaComponent(0.42),
                                   showDot: true, radius: 9, height: 24)
         floodBtn.onTap = { [weak self] in self?.toggleRainFloodPreview() }
         rainFloodPreviewPill = floodBtn
-        rainStack.addArrangedSubview(floodBtn)
-        floodBtn.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
+        let lifeToggle = ToggleSwitchView()
+        lifeToggle.onTint = PanelTheme.accentMint
+        lifeToggle.setSymbol("fish.fill")
+        lifeToggle.toolTip = "涨潮时显示热带鱼、海龟、水母、小虾和章鱼，关闭后保留海床、水波与气泡"
+        lifeToggle.onTap = { [weak self] in
+            Cfg.tideLifeEnabled.toggle()
+            self?.refreshAmbientUI()
+        }
+        tideLifeSwitch = lifeToggle
+        let previewRow = NSStackView(views: [floodBtn, makeLabel("海洋生物", size: 10, weight: .semibold), lifeToggle])
+        previewRow.orientation = .horizontal
+        previewRow.alignment = .centerY
+        previewRow.spacing = 8
+        floodBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        rainStack.addArrangedSubview(previewRow)
+        previewRow.widthAnchor.constraint(equalTo: rainStack.widthAnchor, constant: -20).isActive = true
 
         leftCol.addArrangedSubview(rainCard)
         rainCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
@@ -1691,7 +1678,7 @@ import SpriteKit
         axBtn.onTap = { [weak self] in
             guard let self = self else { return }
             if self.scene.dockTracker.refreshTrust() {
-                self.scene.dockAcc = 1.0
+                self.scenes.forEach { $0.dockAcc = 1.0 }
                 self.refreshSettingsView()
             } else {
                 self.scene.dockTracker.requestTrustAndOpenSettings()
@@ -1802,10 +1789,10 @@ import SpriteKit
         fullscreenAvoidPill?.isSelectedState = !Cfg.showOverFullscreen
 
         let trusted = scene.dockTracker.refreshTrust()
-        let needDockAX = (Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled)
+        let needDockAX = scene.needsDockTracking
         axPill?.isHidden = !needDockAX
         tipLabel?.isHidden = needDockAX
-        if trusted || !scene.dockIsEstimated {
+        if trusted || !scenes.contains(where: { $0.dockIsEstimated }) {
             axPill?.setTitle("✅ 精确贴合 Dock 已开启")
             axPill?.setTextColor(PanelTheme.titleText)
             axPill?.isSelectedState = true
@@ -1934,12 +1921,12 @@ import SpriteKit
         Cfg.targetFlakes = Int(round(v))
         snowfallBadge?.stringValue = " \(snowfallLabel(Cfg.targetFlakes)) "
         if Cfg.ambientTheme.isWinter {
-            scene.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed)
+            scenes.forEach { $0.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed) }
         } else {
-            scene.trimFlakesToTarget()
+            scenes.forEach { $0.trimFlakesToTarget() }
         }
         if Cfg.ambientTheme.isRain && Cfg.rainAudioEnabled {
-            RainAudioEngine.shared.sync(enabled: true, volume: Cfg.rainAudioVolume, intensity: Float(Cfg.intensityFraction))
+            syncRainAudio()
         }
     }
 
@@ -1948,7 +1935,7 @@ import SpriteKit
         Cfg.rainFallSpeed = CGFloat(v)
         rainSpeedBadge?.stringValue = " \(rainSpeedLabel(Cfg.rainFallSpeed)) "
         if Cfg.ambientTheme.isRain {
-            scene.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.rainFallSpeed)
+            scenes.forEach { $0.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.rainFallSpeed) }
         }
     }
 
@@ -1956,10 +1943,12 @@ import SpriteKit
         let oldScale = max(0.01, Cfg.flakeSizeScale)
         Cfg.flakeSizeScale = CGFloat(v)
         let ratio = Cfg.flakeSizeScale / oldScale
-        for f in scene.flakes where !f.isClump {
-            f.size *= ratio
-            f.baseVisualSize *= ratio
-            scene.applyWorldParticleVisual(to: f, atY: f.node.position.y)
+        for scene in scenes {
+            for f in scene.flakes where !f.isClump {
+                f.size *= ratio
+                f.baseVisualSize *= ratio
+                scene.applyWorldParticleVisual(to: f, atY: f.node.position.y)
+            }
         }
         flakeSizeBadge?.stringValue = " \(flakeSizeLabel(Cfg.flakeSizeScale)) "
     }
@@ -1974,7 +1963,7 @@ import SpriteKit
     func applyDrift(_ v: Double) {
         Cfg.driftDepth = CGFloat(round(v))
         driftBadge?.stringValue = " \(Int(Cfg.driftDepth)) pt "
-        scene.syncDriftDepth()
+        scenes.forEach { $0.syncDriftDepth() }
     }
 
     func applyTwinkle(_ v: Double) {
@@ -1985,13 +1974,13 @@ import SpriteKit
     func applyPlowSpeed(_ v: Double) {
         Cfg.plowSpeedScale = CGFloat(v)
         plowSpeedBadge?.stringValue = String(format: " %.1fx ", Cfg.plowSpeedScale)
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.updatePlowSpeedLive(spawnIfIdle: false)
+        if Cfg.plowLivePreview && Cfg.ambientTheme.isWinter {
+            for scene in scenes where !scene.isPaused { scene.updatePlowSpeedLive(spawnIfIdle: false) }
             speedPreviewTimer?.invalidate()
             speedPreviewTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self = self, Cfg.plowLivePreview, !self.scene.isPaused else { return }
-                    self.scene.updatePlowSpeedLive(spawnIfIdle: true)
+                    guard let self, Cfg.plowLivePreview, Cfg.ambientTheme.isWinter else { return }
+                    for scene in self.scenes where !scene.isPaused { scene.updatePlowSpeedLive(spawnIfIdle: true) }
                     self.refreshStatsLabels()
                 }
             }
@@ -1999,13 +1988,12 @@ import SpriteKit
     }
 
     func addTreeNow() {
-        guard !scene.isPaused else { return }
-        scene.addExtraTree()
+        for scene in scenes where !scene.isPaused { scene.addExtraTree() }
         treeSwitch?.isOn = true
     }
 
     func clearTreesNow() {
-        scene.clearTreesOneByOne()
+        scenes.forEach { $0.clearTreesOneByOne() }
     }
 
     func toggleDockHoverDropSnow() {
@@ -2034,8 +2022,8 @@ import SpriteKit
     func selectPlowStyle(_ idx: Int) {
         Cfg.plowStyle = max(0, min(3, idx))
         for (i, pill) in plowStylePills.enumerated() { pill.isSelectedState = (i == Cfg.plowStyle) }
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.previewPlowStyle()
+        if Cfg.plowLivePreview {
+            for scene in scenes where !scene.isPaused { scene.previewPlowStyle() }
             refreshStatsLabels()
         }
     }
@@ -2053,7 +2041,7 @@ import SpriteKit
     func toggleChristmasTrees() {
         Cfg.christmasTreesEnabled.toggle()
         treeSwitch?.isOn = Cfg.christmasTreesEnabled
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        scenes.forEach { $0.rebuildTrees() }
     }
 
     func selectChristmasTreePlacement(_ idx: Int) {
@@ -2065,7 +2053,7 @@ import SpriteKit
         for (i, pill) in treePlacementPills.enumerated() {
             pill.isSelectedState = (i == Cfg.christmasTreePlacement)
         }
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        scenes.forEach { $0.rebuildTrees() }
     }
 
     func refreshBuddyUI() {
@@ -2078,19 +2066,19 @@ import SpriteKit
     }
 
     func adjustBuddy(_ kind: SnowScene.BuddyKind, delta: Int) {
-        if delta < -1 {
-            // 中间一键清零该角色
-            let cur = Cfg.buddyCounts[kind.rawValue]
-            for _ in 0..<cur { scene.adjustBuddyCount(kind: kind, delta: -1) }
-        } else {
-            scene.adjustBuddyCount(kind: kind, delta: delta)
-        }
+        let index = kind.rawValue
+        if delta > 0 && Cfg.buddyCounts.reduce(0, +) >= 14 { return }
+        let count = Cfg.buddyCounts[index]
+        Cfg.buddyCounts[index] = delta < -1 ? 0 : max(0, min(3, count + delta))
+        if delta > 0 { Cfg.dockBuddyEnabled = true }
+        if !Cfg.buddyCounts.contains(where: { $0 > 0 }) { Cfg.dockBuddyEnabled = false }
+        syncWinterBuddies(animated: true)
         refreshBuddyUI()
     }
 
     func toggleDockBuddy() {
         Cfg.dockBuddyEnabled.toggle()
-        scene.setDockBuddyEnabled(Cfg.dockBuddyEnabled)
+        syncWinterBuddies()
         refreshBuddyUI()
     }
 
@@ -2136,7 +2124,7 @@ import SpriteKit
     func toggleGarlands() {
         Cfg.garlandsEnabled.toggle()
         garlandSwitch?.isOn = Cfg.garlandsEnabled
-        scene.rebuildGarlands()
+        scenes.forEach { $0.rebuildGarlands() }
     }
 
     func selectGarlandPreset(_ idx: Int) {
@@ -2146,19 +2134,19 @@ import SpriteKit
             garlandSwitch?.isOn = true
         }
         for (i, pill) in presetPills.enumerated() { pill.isSelectedState = (i == idx) }
-        scene.rebuildGarlands()
+        scenes.forEach { $0.rebuildGarlands() }
     }
 
     func toggleSnowOnWindows() {
         let next = !Cfg.snowOnWindows
-        scene.setSnowOnWindows(next)
+        scenes.forEach { $0.setSnowOnWindows(next) }
         winToggle?.isOn = next
         rainWindowFlowSwitch?.isOn = next
     }
 
     func toggleSnowOnDock() {
         let next = !Cfg.snowOnDock
-        scene.setSnowOnDock(next)
+        scenes.forEach { $0.setSnowOnDock(next) }
         dockToggle?.isOn = next
         rainDockSwitch?.isOn = next
         refreshSettingsView()
@@ -2203,59 +2191,77 @@ import SpriteKit
 
     func toggleSnowballs() {
         let next = !Cfg.snowballsEnabled
-        scene.setSnowballsEnabled(next)
+        scenes.forEach { $0.setSnowballsEnabled(next) }
         ballsToggle?.isOn = next
     }
 
     func buildSnowmanNow() {
-        guard !scene.isPaused else { return }
+        guard scenes.contains(where: { !$0.isPaused }) else { return }
         if !Cfg.snowballsEnabled {
             Cfg.snowballsEnabled = true
             ballsToggle?.isOn = true
         }
-        scene.buildRandomSnowman()
+        for scene in scenes where !scene.isPaused { scene.buildRandomSnowman() }
         refreshStatsLabels()
     }
 
     func shakeItOffNow() {
-        guard !scene.isPaused else { return }
-        if Cfg.ambientTheme.isRain { scene.shakeRainOff() } else { scene.shakeItOff() }
+        for scene in scenes where !scene.isPaused {
+            if Cfg.ambientTheme.isRain { scene.shakeRainOff() } else { scene.shakeItOff() }
+        }
     }
 
     func snowBurstNow() {
-        guard !scene.isPaused else { return }
-        if Cfg.ambientTheme.isRain { scene.triggerRainDownpour() } else { scene.snowBurst() }
+        for scene in scenes where !scene.isPaused {
+            if Cfg.ambientTheme.isRain { scene.triggerRainDownpour() } else { scene.snowBurst() }
+        }
     }
 
     func toggleRainUmbrellas() {
         Cfg.rainUmbrellaEnabled.toggle()
         Cfg.saveAmbientPrefs()
-        scene.syncUmbrellaWalkersCount()
+        scenes.forEach { $0.syncUmbrellaWalkersCount() }
         refreshAmbientUI()
     }
 
     func spawnExtraUmbrellaNow() {
-        guard !scene.isPaused else { return }
+        guard !stopRequested else { return }
         if !Cfg.rainUmbrellaEnabled {
             Cfg.rainUmbrellaEnabled = true
         }
-        if Cfg.rainUmbrellaCount < 8 {
+        if Cfg.rainUmbrellaCount < Cfg.rainBuddyLimit {
             Cfg.rainUmbrellaCount += 1
-        } else {
-            scene.spawnUmbrellaWalker(fromTop: true)
         }
         Cfg.saveAmbientPrefs()
-        scene.syncUmbrellaWalkersCount()
+        distributeWalkers()
+        refreshAmbientUI()
+    }
+
+    func selectRainBuddyPack(_ idx: Int) {
+        Cfg.rainBuddyPack = max(0, min(2, idx))
+        Cfg.saveAmbientPrefs()
+        distributeWalkers()
+        refreshAmbientUI()
+    }
+
+    @objc func toggleRainBuddySfx() {
+        Cfg.rainBuddySfxEnabled.toggle()
+        Cfg.saveAmbientPrefs()
+        if Cfg.rainBuddySfxEnabled {
+            BuddySFXEngine.shared.playBuddyGreet()
+        } else {
+            BuddySFXEngine.shared.stop()
+        }
         refreshAmbientUI()
     }
 
     func adjustUmbrellaCount(_ delta: Int) {
-        Cfg.rainUmbrellaCount = max(0, min(8, Cfg.rainUmbrellaCount + delta))
+        Cfg.rainUmbrellaCount = max(0, min(Cfg.rainBuddyLimit, Cfg.rainUmbrellaCount + delta))
         if Cfg.rainUmbrellaCount > 0 && !Cfg.rainUmbrellaEnabled {
             Cfg.rainUmbrellaEnabled = true
         }
         Cfg.saveAmbientPrefs()
-        scene.syncUmbrellaWalkersCount()
+        distributeWalkers()
         refreshAmbientUI()
     }
 
@@ -2274,16 +2280,14 @@ import SpriteKit
     }
 
     func toggleRainFloodPreview() {
-        guard !scene.isPaused else { return }
-        scene.toggleFloodPreview()
+        guard !stopRequested else { return }
+        scenes.forEach { $0.toggleFloodPreview() }
         refreshAmbientUI()
     }
 
     func toggleRainAudio() {
         Cfg.rainAudioEnabled.toggle()
-        RainAudioEngine.shared.sync(enabled: Cfg.ambientTheme.isRain && Cfg.rainAudioEnabled && !scene.isPaused,
-                                    volume: Cfg.rainAudioVolume,
-                                    intensity: Float(Cfg.intensityFraction))
+        syncRainAudio()
         refreshAmbientUI()
     }
 
@@ -2291,7 +2295,7 @@ import SpriteKit
         Cfg.rainAudioVolume = Float(v)
         Cfg.saveAmbientPrefs()
         if Cfg.ambientTheme.isRain && Cfg.rainAudioEnabled {
-            RainAudioEngine.shared.sync(enabled: true, volume: Cfg.rainAudioVolume, intensity: Float(Cfg.intensityFraction))
+            syncRainAudio()
         }
     }
 
@@ -2302,8 +2306,9 @@ import SpriteKit
     }
 
     func triggerLightningNow() {
-        guard !scene.isPaused else { return }
-        scene.triggerLightning(manual: true)
+        for (i, scene) in scenes.filter({ !$0.isPaused }).enumerated() {
+            scene.triggerLightning(manual: true, audible: i == 0)
+        }
     }
 
     func selectSweepInterval(_ idx: Int) {
@@ -2321,15 +2326,15 @@ import SpriteKit
     func toggleShowOverFullscreen() {
         Cfg.showOverFullscreen.toggle()
         fullscreenAvoidPill?.isSelectedState = !Cfg.showOverFullscreen
-        handleFullscreenState(scene.hasFullscreenApp)
+        syncRendering()
     }
 
     func toggleSaveBattery() {
         Cfg.saveBattery.toggle()
         batteryPill?.isSelectedState = Cfg.saveBattery
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+        for overlay in overlays { overlay.view.preferredFramesPerSecond = targetFrameRate() }
         if Cfg.saveBattery {
-            scene.trimFlakesToTarget()
+            scenes.forEach { $0.trimFlakesToTarget() }
         }
     }
 
@@ -2397,14 +2402,25 @@ import SpriteKit
         rainVolumeSlider?.doubleValue = Double(Cfg.rainAudioVolume)
         rainLightningPill?.isSelectedState = Cfg.rainLightningEnabled
         let activeUmbrellas = Cfg.rainUmbrellaEnabled ? Cfg.rainUmbrellaCount : 0
-        rainUmbrellaCountLabel?.stringValue = "🌂 撑伞伙伴（\(activeUmbrellas)位）"
+        rainUmbrellaCountLabel?.stringValue = "🐾 雨天伙伴（\(activeUmbrellas)位）"
         rainUmbrellaSwitch?.isOn = Cfg.rainUmbrellaEnabled
+        for (idx, p) in rainBuddyPackPills.enumerated() {
+            p.isSelectedState = (idx == Cfg.rainBuddyPack)
+        }
+        rainBuddySfxSwitch?.isOn = Cfg.rainBuddySfxEnabled
+        rainBuddyDockSwitch?.isOn = Cfg.rainBuddyDockEnabled
+        for (mode, pill) in displayPills {
+            pill.isSelectedState = mode == Cfg.displayMode
+        }
         rainIdleFloodSwitch?.isOn = Cfg.rainIdleFloodEnabled
+        rainFloodSlider?.doubleValue = Double(Cfg.rainFloodPercent)
+        rainFloodValue?.stringValue = "\(Cfg.rainFloodPercent)%"
         for (idx, p) in rainFloodPills.enumerated() {
             p.isSelectedState = (rainFloodOptions[idx] == Cfg.rainIdleFloodSeconds)
         }
         rainFloodPreviewPill?.isSelectedState = scene.isFloodPreviewActive
-        rainFloodPreviewPill?.setTitle(scene.isFloodPreviewActive ? "🌊 正在涨水游鱼（点此退潮）" : "🌊 体验涨水游鱼（再点退潮）")
+        rainFloodPreviewPill?.setTitle(scene.isFloodPreviewActive ? "🌊 结束预览" : "🌊 预览涨潮")
+        tideLifeSwitch?.isOn = Cfg.tideLifeEnabled
 
         // 同步天气微调滑块文案
         weatherTitleLabel?.stringValue = theme.weatherSectionTitle
@@ -2444,7 +2460,9 @@ import SpriteKit
     }
 
     func selectAmbientTheme(_ theme: AmbientTheme) {
-        scene.applyAmbientTheme(theme, animated: true)
+        guard Cfg.ambientTheme != theme else { return }
+        Cfg.ambientTheme = theme
+        rebuildOverlays()
         refreshStatusTitle()
         refreshAmbientUI()
         refitSettingsPanelKeepingTop()
@@ -2463,56 +2481,21 @@ import SpriteKit
     }
 
     @objc func togglePause() {
-        pauseGeneration += 1
-        let generation = pauseGeneration
-        if !scene.isPaused && !stopRequested {
-            stopRequested = true
-            scene.snowfallEnabled = false
-            scene.clearAll()
-            RainAudioEngine.shared.sync(enabled: false, volume: 0, intensity: Float(Cfg.intensityFraction))
-            (window.contentView as? SKView)?.isPaused = false
-            refreshStatusTitle()
-            refreshSettingsView()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self = self,
-                      self.pauseGeneration == generation,
-                      self.stopRequested else { return }
-                self.scene.clearAll()
-                self.scene.isPaused = true
-                (self.window.contentView as? SKView)?.isPaused = true
-                self.window.orderOut(nil)
-                self.syncAppNapAssertion(active: false)
-            }
-        } else {
-            stopRequested = false
-            hiddenForFullscreen = false
-            stopFullscreenMonitor()
-            scene.clearAll()
-            scene.snowfallEnabled = true
-            scene.isPaused = false
-            scene.syncWorldVisibility()
-            syncAppNapAssertion(active: true)
-            (window.contentView as? SKView)?.isPaused = false
-            window.orderFrontRegardless()
-            refreshStatusTitle()
-            refreshSettingsView()
-        }
+        stopRequested.toggle()
+        if stopRequested || suspended { syncRendering() } else { screensChanged() }
     }
 
     @objc func sweepNow() {
-        guard !scene.isPaused, !scene.cleanupActive else { return }
-        scene.startCleanup(force: true)
+        for scene in scenes where !scene.isPaused && !scene.cleanupActive { scene.startCleanup(force: true) }
         refreshStatsLabels()
     }
 
     @objc func flyNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer()
+        for scene in scenes where !scene.isPaused { scene.startReindeer() }
     }
 
     @objc func summonSantaNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer(forceWithSanta: true)
+        for scene in scenes where !scene.isPaused { scene.startReindeer(forceWithSanta: true) }
     }
 
     @objc func toggleJingle() {
@@ -2520,13 +2503,4 @@ import SpriteKit
         jinglePill?.isSelectedState = Cfg.jingle
     }
 
-    @objc func screensChanged() {
-        guard let screen = NSScreen.screens.first else { return }
-        window.setFrame(screen.frame, display: true)
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
-        if !scene.isPaused && !stopRequested && !hiddenForFullscreen {
-            window.orderFrontRegardless()
-            (window.contentView as? SKView)?.isPaused = false
-        }
-    }
 }

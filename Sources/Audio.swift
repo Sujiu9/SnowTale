@@ -516,6 +516,533 @@ private final class RainSynthState: @unchecked Sendable {
 
     func stop() {
         engine?.stop()
+        engine = nil
         isRunning = false
+    }
+}
+
+// MARK: - 3D 伙伴专属互动音效引擎（按物种/角色区分音色：奶猫叫、柯基汪、龙猫陶笛、煤炭球星星糖、波妞水泡铃、青蛙呱等）
+
+@MainActor final class BuddySFXEngine {
+    static let shared = BuddySFXEngine()
+
+    private let sampleRate = 44_100.0
+    private var engine: AVAudioEngine?
+    private var players: [AVAudioPlayerNode] = []
+    private var nextPlayerIdx = 0
+    private var bufferCache: [String: AVAudioPCMBuffer] = [:]
+    private var lastSplashTime: TimeInterval = 0
+    private var lastGreetTime: TimeInterval = 0
+
+    private init() {}
+
+    /// 点击指定伙伴时播放专属角色音效（完全受 Cfg.rainBuddySfxEnabled 开关控制）
+    func playTap(style: Int) {
+        guard let buffer = tapBuffer(style: style) else { return }
+        playBuffer(buffer)
+    }
+
+    func tapBuffer(style: Int) -> AVAudioPCMBuffer? {
+        guard Cfg.rainBuddySfxEnabled else { return nil }
+        let key = abs(style) % Cfg.rainBuddyLimit
+        // 每次点击加入轻微自然音高起伏，避免反复点同一只机械重复
+        let jitter = Double.random(in: 0.95...1.05)
+        let buf: AVAudioPCMBuffer?
+        switch key {
+        case 6: // 乳白米努特：标志性“咕噜呼噜 + 奶凶低软咪呜～”（带 26Hz 喉咙呼噜震颤）
+            buf = self.synthMinuetTrillMeow(pitchScale: jitter)
+        case 7: // 蓝眼布偶猫：优雅悠长甜美“喵——呜～”（高音舒缓歌唱感）
+            buf = self.synthRagdollSingingMeow(pitchScale: jitter)
+        case 9: // 草莓三花小猫：小奶猫双连脆叫“咪！咪呀～” + 项圈小金铃轻响
+            buf = self.synthCalicoKittenChirp(pitchScale: jitter)
+        case 3:
+            buf = synthTabbyYawn(pitchScale: jitter)
+        case 10:
+            buf = synthSilverChirp(pitchScale: jitter)
+        case 8: // 短腿柯基：元气双连“汪！汪！”
+            buf = self.synthCorgiBark(pitchScale: jitter)
+        case 0: // 波妞风红裙女孩：水花泡泡 + 欢快浪花铃声
+            buf = cached("ponyo_bubble") { self.synthPonyoSplashChime() }
+        case 1: // 龙猫风森林精灵：治愈系森林陶笛双音
+            buf = cached("totoro_ocarina") { self.synthTotoroOcarina() }
+        case 2: // 煤炭球小精灵：金平糖星星晶莹叮当雨
+            buf = cached("soot_stars") { self.synthSootStarCandy() }
+        case 4: // 嫩芽小白兔精灵：Q 弹弹簧“啵嘤～” + 嫩叶风铃
+            buf = cached("bunny_boing") { self.synthBunnyBoing() }
+        default: // 5 青蛙帽萌娃：俏皮水洼“呱啵～” + 溅水声
+            buf = cached("frog_ribbit") { self.synthFrogSplash() }
+        }
+        return buf
+    }
+
+    /// 踩水落地 / 蹦跳入水轻柔水花声（带节流，不吵闹）
+    func playPuddleSplash(soft: Bool = true) {
+        guard Cfg.rainBuddySfxEnabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastSplashTime > 0.28 else { return }
+        lastSplashTime = now
+        let k = soft ? "splash_soft" : "splash_pop"
+        if let b = cached(k, builder: { self.synthWaterPop(amp: soft ? 0.11 : 0.17) }) {
+            playBuffer(b)
+        }
+    }
+
+    /// 两位伙伴擦肩相遇挥手时的温暖短风铃
+    func playBuddyGreet() {
+        guard Cfg.rainBuddySfxEnabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastGreetTime > 1.8 else { return }
+        lastGreetTime = now
+        if let b = cached("buddy_greet", builder: { self.synthGreetChime() }) {
+            playBuffer(b)
+        }
+    }
+
+    /// 拖拽松手撑伞滑翔时的轻柔风伞声
+    func playUmbrellaWhoosh() {
+        guard Cfg.rainBuddySfxEnabled else { return }
+        if let b = cached("umb_whoosh", builder: { self.synthUmbrellaWhoosh() }) {
+            playBuffer(b)
+        }
+    }
+
+    // MARK: - 音频引擎播放池
+
+    func stop() {
+        players.forEach { $0.stop() }
+        engine?.stop()
+        players.removeAll()
+        engine = nil
+        nextPlayerIdx = 0
+        lastGreetTime = 0
+    }
+
+    private func cached(_ key: String, builder: () -> AVAudioPCMBuffer?) -> AVAudioPCMBuffer? {
+        if let hit = bufferCache[key] { return hit }
+        if let created = builder() {
+            bufferCache[key] = created
+            return created
+        }
+        return nil
+    }
+
+    private func ensureEngine() -> Bool {
+        if let eng = engine {
+            if !eng.isRunning {
+                do { try eng.start() } catch { return false }
+            }
+            return true
+        }
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return false }
+        let eng = AVAudioEngine()
+        var list: [AVAudioPlayerNode] = []
+        for _ in 0..<4 {
+            let p = AVAudioPlayerNode()
+            eng.attach(p)
+            eng.connect(p, to: eng.mainMixerNode, format: fmt)
+            list.append(p)
+        }
+        do {
+            try eng.start()
+            engine = eng
+            players = list
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func playBuffer(_ buffer: AVAudioPCMBuffer) {
+        guard ensureEngine(), !players.isEmpty else { return }
+        let p = players[nextPlayerIdx % players.count]
+        nextPlayerIdx = (nextPlayerIdx + 1) % players.count
+        p.stop()
+        p.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        p.play()
+    }
+
+    private func makeBuffer(duration: Double, render: (UnsafeMutablePointer<Float>, Int) -> Void) -> AVAudioPCMBuffer? {
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return nil }
+        let count = AVAudioFrameCount(sampleRate * duration)
+        guard let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: count),
+              let ptr = buf.floatChannelData?[0] else { return nil }
+        buf.frameLength = count
+        render(ptr, Int(count))
+        return buf
+    }
+
+    // MARK: - 角色专属物理/共振峰合成
+
+    /// 1. 乳白米努特（style 6）：先“prrr”奶呼噜滚音，再软糯低沉“咪呜～”（奶凶小老板专属！）
+    private func synthMinuetTrillMeow(pitchScale: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.48
+        return makeBuffer(duration: dur) { ptr, count in
+            var phase = 0.0
+            var lpNoise = 0.0
+            var seed: UInt64 = 0x51A7C0DE
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let f0: Double
+                let trillMod: Double
+                if u < 0.30 {
+                    // 前段 0.14s 标志性猫喉咙呼噜滚音 "prrr~"
+                    let k = u / 0.30
+                    f0 = (310.0 + 135.0 * k * k) * pitchScale
+                    trillMod = 0.62 + 0.38 * sin(2 * .pi * 27.0 * t)
+                } else {
+                    // 后段软糯低沉圆润滑落 "mrr-ow~"
+                    let k = (u - 0.30) / 0.70
+                    let peak = 525.0 * pitchScale
+                    let tail = 335.0 * pitchScale
+                    f0 = (k < 0.28)
+                        ? (445.0 * pitchScale + (peak - 445.0 * pitchScale) * sin((k / 0.28) * .pi * 0.5))
+                        : (peak + (tail - peak) * pow((k - 0.28) / 0.72, 1.35))
+                    trillMod = 1.0 - 0.10 * exp(-6.0 * k) * sin(2 * .pi * 24.0 * t)
+                }
+                phase += 2.0 * .pi * f0 / sampleRate
+                // 偏温暖浑厚胸腔共振峰（圆脸扁鼻长毛猫质感）
+                let open = sin(min(1.0, max(0.0, (u - 0.22) / 0.68)) * .pi)
+                let sig = (sin(phase) * 0.95 + sin(phase * 2.0) * (0.58 + 0.22 * open)
+                           + sin(phase * 3.0) * (0.20 + 0.16 * open) + sin(phase * 4.0) * 0.06) * 0.42
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let white = (Double((seed >> 33) & 0xFFFF) / 32768.0) - 1.0
+                lpNoise += (white - lpNoise) * 0.09
+                let att = min(1.0, t / 0.028)
+                let rel = u > 0.72 ? max(0.0, 1.0 - (u - 0.72) / 0.28) : 1.0
+                ptr[i] = Float(max(-0.85, min(0.85, (sig + lpNoise * 0.045) * trillMod * att * pow(rel, 1.35) * 0.32)))
+            }
+        }
+    }
+
+    /// 2. 蓝眼布偶猫（style 7）：优雅悠长甜美“喵——呜～”（清亮舒缓，公主般歌唱腔）
+    private func synthRagdollSingingMeow(pitchScale: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.56
+        return makeBuffer(duration: dur) { ptr, count in
+            var phase = 0.0
+            var lpNoise = 0.0
+            var seed: UInt64 = 0x7A9D0110
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let baseF: Double
+                if u < 0.34 {
+                    let k = sin((u / 0.34) * .pi * 0.5)
+                    baseF = (610.0 + 230.0 * k) * pitchScale
+                } else {
+                    let k = (u - 0.34) / 0.66
+                    let sm = k * k * (3 - 2 * k)
+                    baseF = (840.0 - 330.0 * sm) * pitchScale
+                }
+                let vib = 1.0 + 0.018 * sin(2 * .pi * 7.2 * t) * sin(u * .pi)
+                phase += 2.0 * .pi * (baseF * vib) / sampleRate
+                let open = sin(u * .pi)
+                let sig = (sin(phase) + sin(phase * 2.0) * (0.42 + 0.34 * open)
+                           + sin(phase * 3.0) * (0.22 * open) + sin(phase * 4.0) * (0.10 * open)) * 0.40
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let white = (Double((seed >> 33) & 0xFFFF) / 32768.0) - 1.0
+                lpNoise += (white - lpNoise) * 0.14
+                let att = min(1.0, t / 0.05)
+                let rel = u > 0.70 ? max(0.0, 1.0 - (u - 0.70) / 0.30) : 1.0
+                ptr[i] = Float(max(-0.85, min(0.85, (sig + lpNoise * 0.04) * att * pow(rel, 1.5) * 0.27)))
+            }
+        }
+    }
+
+    /// 3. 草莓三花小猫（style 9）：小奶猫双连脆叫“咪！咪呀～” + 项圈金铃铛“叮！”
+    private func synthCalicoKittenChirp(pitchScale: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.46
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph1 = 0.0, ph2 = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                var v = 0.0
+                // 第一声短促小奶猫“咪！”
+                if t < 0.11 {
+                    let u = t / 0.11
+                    let f = (840.0 + 310.0 * sin(u * .pi * 0.85)) * pitchScale
+                    ph1 += 2.0 * .pi * f / sampleRate
+                    let tone = sin(ph1) + 0.38 * sin(ph1 * 2.0) + 0.16 * sin(ph1 * 3.0)
+                    v += tone * sin(u * .pi) * 0.13
+                }
+                // 第二声欢快上扬再俏皮回落“咪呀～”
+                if t >= 0.15 && t < 0.40 {
+                    let age = t - 0.15
+                    let u = age / 0.25
+                    let f = (790.0 + 410.0 * sin(min(1.0, u * 1.25) * .pi) - 140.0 * u) * pitchScale
+                    ph2 += 2.0 * .pi * f / sampleRate
+                    let tone = sin(ph2) + 0.45 * sin(ph2 * 2.0) + 0.22 * sin(ph2 * 3.0)
+                    let att = min(1.0, age / 0.015)
+                    let dec = u > 0.65 ? max(0.0, 1.0 - (u - 0.65) / 0.35) : 1.0
+                    v += tone * att * dec * 0.13
+                }
+                // 项圈小金铃清脆“叮～”微响
+                if t >= 0.03 {
+                    let ba = t - 0.03
+                    let bell = (sin(2 * .pi * 2960.0 * ba) + 0.45 * sin(2 * .pi * 4440.0 * ba)) * exp(-16.0 * ba) * 0.065
+                    v += bell
+                }
+                ptr[i] = Float(max(-0.85, min(0.85, v)))
+            }
+        }
+    }
+
+    /// 眯眼狸花：先张大嘴，随后慢悠悠地把声音拖低，像个小哈欠。
+    private func synthTabbyYawn(pitchScale: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.68
+        return makeBuffer(duration: dur) { ptr, count in
+            var phase = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let open = sin(.pi * pow(u, 0.72))
+                let pitch = 365 + 225 * open - 130 * u + 9 * sin(2 * .pi * 6 * t)
+                phase += 2 * .pi * pitch * pitchScale / sampleRate
+                let voice = sin(phase) + 0.52 * sin(2 * phase) + (0.16 + 0.37 * open) * sin(3 * phase)
+                let rasp = 1 + 0.12 * sin(phase / 2) + 0.08 * sin(2 * .pi * 31 * t)
+                ptr[i] = Float(0.105 * voice * open * rasp)
+            }
+        }
+    }
+
+    /// 圆脸银虎斑：短促的疑问尾音，跟着领结上的铃铛响一下。
+    private func synthSilverChirp(pitchScale: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.36
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let f = (295.0 + 345.0 * pow(u, 1.8)) * pitchScale
+                ph += 2.0 * .pi * f / sampleRate
+                let trill = 1.0 - 0.26 * exp(-7.5 * u) * sin(2 * .pi * 25.0 * t)
+                let body = (sin(ph) + 0.55 * sin(ph * 2.0) + 0.32 * sin(ph * 3.0) + 0.14 * sin(ph * 4.0)) * 0.38
+                let att = min(1.0, t / 0.022)
+                let rel = u > 0.80 ? max(0.0, 1.0 - (u - 0.80) / 0.20) : 1.0
+                var v = body * trill * att * rel * 0.29
+                if t >= 0.18 {
+                    let age = t - 0.18
+                    let bell = sin(2 * .pi * 2150 * age) + 0.35 * sin(2 * .pi * 3380 * age)
+                    v += bell * exp(-20 * age) * rel * 0.045
+                }
+                ptr[i] = Float(max(-0.85, min(0.85, v)))
+            }
+        }
+    }
+
+    /// 柯基元气双连“汪！汪！”合成：两声短促清脆小狗轻吠
+    private func synthCorgiBark(pitchScale: Double = 1.0) -> AVAudioPCMBuffer? {
+        let dur = 0.42
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph1 = 0.0, ph2 = 0.0
+            var lp = 0.0
+            var seed: UInt64 = 0xC061B47F
+            let barks: [(start: Double, len: Double, base: Double, gain: Double)] = [
+                (0.00, 0.115, 365.0 * pitchScale, 0.30),
+                (0.165, 0.125, 405.0 * pitchScale, 0.27),
+            ]
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let white = (Double((seed >> 33) & 0xFFFF) / 32768.0) - 1.0
+                lp += (white - lp) * 0.22
+                var sum = 0.0
+                for (bIdx, b) in barks.enumerated() {
+                    let age = t - b.start
+                    guard age >= 0 && age < b.len else { continue }
+                    let u = age / b.len
+                    // 小狗吠叫：瞬间上挑“w-”后迅速回落“-af!”
+                    let f = b.base * (0.85 + 0.70 * sin(min(1.0, u * 1.45) * .pi) - 0.28 * u)
+                    let dph = 2.0 * .pi * f / sampleRate
+                    if bIdx == 0 { ph1 += dph } else { ph2 += dph }
+                    let ph = (bIdx == 0) ? ph1 : ph2
+                    let tone = sin(ph) + 0.58 * sin(ph * 2.0) + 0.30 * sin(ph * 3.0) + 0.14 * sin(ph * 4.0)
+                    let att = min(1.0, age / 0.012)
+                    let dec = exp(-5.2 * u)
+                    let chuff = lp * 0.18 * exp(-18.0 * u)
+                    sum += (tone * 0.42 + chuff) * att * dec * b.gain
+                }
+                ptr[i] = Float(max(-0.85, min(0.85, sum)))
+            }
+        }
+    }
+
+    /// 波妞风女孩：浪花泡泡“噗嘟～” + 欢快清澈三连铃音
+    private func synthPonyoSplashChime() -> AVAudioPCMBuffer? {
+        let dur = 0.56
+        return makeBuffer(duration: dur) { ptr, count in
+            var bubblePh = 0.0
+            let chimes: [(start: Double, freq: Double, dur: Double)] = [
+                (0.05, 1046.50, 0.30), // C6
+                (0.13, 1318.51, 0.32), // E6
+                (0.21, 1567.98, 0.34), // G6
+            ]
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                var v = 0.0
+                if t < 0.12 {
+                    let u = t / 0.12
+                    let f = 340.0 + 780.0 * u * u
+                    bubblePh += 2.0 * .pi * f / sampleRate
+                    v += sin(bubblePh) * sin(u * .pi) * 0.22
+                }
+                for n in chimes {
+                    let age = t - n.start
+                    guard age >= 0 && age < n.dur else { continue }
+                    let att = min(1.0, age / 0.006)
+                    let dec = exp(-6.5 * age / n.dur)
+                    let p = 2.0 * .pi * n.freq * age
+                    v += (sin(p) + 0.30 * sin(p * 2.0)) * att * dec * 0.13
+                }
+                ptr[i] = Float(max(-0.8, min(0.8, v)))
+            }
+        }
+    }
+
+    /// 龙猫风森林精灵：治愈系温暖木质陶笛双音（G4 -> C5）
+    private func synthTotoroOcarina() -> AVAudioPCMBuffer? {
+        let dur = 0.62
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph = 0.0
+            var lp = 0.0
+            var seed: UInt64 = 0x70706011
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let trans = min(1.0, max(0.0, (u - 0.32) / 0.14))
+                let smooth = trans * trans * (3 - 2 * trans)
+                let f = (392.0 + (523.25 - 392.0) * smooth) * (1.0 + 0.008 * sin(2 * .pi * 5.6 * t))
+                ph += 2.0 * .pi * f / sampleRate
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let white = (Double((seed >> 33) & 0xFFFF) / 32768.0) - 1.0
+                lp += (white - lp) * 0.08
+                let att = min(1.0, t / 0.045)
+                let rel = u > 0.68 ? max(0.0, 1.0 - (u - 0.68) / 0.32) : 1.0
+                let env = att * pow(rel, 1.5)
+                let flute = sin(ph) + 0.14 * sin(ph * 2.0) + 0.04 * sin(ph * 3.0) + lp * 0.06
+                ptr[i] = Float(max(-0.8, min(0.8, flute * env * 0.25)))
+            }
+        }
+    }
+
+    /// 煤炭球小精灵：撒落金平糖星星的晶莹高频弹跳音
+    private func synthSootStarCandy() -> AVAudioPCMBuffer? {
+        let dur = 0.48
+        return makeBuffer(duration: dur) { ptr, count in
+            let notes: [(start: Double, freq: Double, len: Double)] = [
+                (0.00, 1318.51, 0.18), // E6
+                (0.06, 1567.98, 0.19), // G6
+                (0.12, 1975.53, 0.22), // B6
+                (0.18, 2637.02, 0.28), // E7
+            ]
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                var v = 0.0
+                for n in notes {
+                    let age = t - n.start
+                    guard age >= 0 && age < n.len else { continue }
+                    let att = min(1.0, age / 0.003)
+                    let dec = exp(-9.5 * age / n.len)
+                    let p = 2.0 * .pi * n.freq * age
+                    v += (sin(p) + 0.24 * sin(p * 2.01) + 0.10 * sin(p * 3.0)) * att * dec * 0.12
+                }
+                ptr[i] = Float(max(-0.8, min(0.8, v)))
+            }
+        }
+    }
+
+    /// 嫩芽小白兔精灵：Q 弹弹簧“啵嘤～” + 嫩叶叮铃
+    private func synthBunnyBoing() -> AVAudioPCMBuffer? {
+        let dur = 0.42
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let f = 250.0 + 420.0 * (1.0 - exp(-9.0 * u)) + 45.0 * sin(2 * .pi * 18.0 * t) * exp(-5.0 * u)
+                ph += 2.0 * .pi * f / sampleRate
+                let boing = (sin(ph) + 0.22 * sin(ph * 2.0)) * min(1.0, t / 0.008) * exp(-5.5 * u) * 0.24
+                let chimeAge = max(0.0, t - 0.07)
+                let chime = t >= 0.07 ? sin(2 * .pi * 1760.0 * chimeAge) * exp(-12.0 * chimeAge) * 0.10 : 0.0
+                ptr[i] = Float(max(-0.8, min(0.8, boing + chime)))
+            }
+        }
+    }
+
+    /// 青蛙帽萌娃：俏皮小青蛙“呱啵！”+ 水洼波纹泡泡
+    private func synthFrogSplash() -> AVAudioPCMBuffer? {
+        let dur = 0.42
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                var v = 0.0
+                for (st, len, f0, f1) in [(0.00, 0.11, 240.0, 520.0), (0.14, 0.14, 290.0, 660.0)] {
+                    let age = t - st
+                    guard age >= 0 && age < len else { continue }
+                    let u = age / len
+                    let f = f0 + (f1 - f0) * pow(u, 0.75)
+                    ph += 2.0 * .pi * f / sampleRate
+                    let warble = 0.72 + 0.28 * sin(2 * .pi * 38.0 * age)
+                    let env = sin(u * .pi)
+                    v += (sin(ph) + 0.35 * sin(ph * 2.0)) * env * warble * 0.22
+                }
+                ptr[i] = Float(max(-0.8, min(0.8, v)))
+            }
+        }
+    }
+
+    /// 轻柔水滴入水“滴答/扑通”微音
+    private func synthWaterPop(amp: Double) -> AVAudioPCMBuffer? {
+        let dur = 0.11
+        return makeBuffer(duration: dur) { ptr, count in
+            var ph = 0.0
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                let f = 520.0 + 980.0 * u * u
+                ph += 2.0 * .pi * f / sampleRate
+                let env = sin(min(1.0, u * 1.15) * .pi) * exp(-3.5 * u)
+                ptr[i] = Float(sin(ph) * env * amp)
+            }
+        }
+    }
+
+    /// 伙伴相遇打招呼的轻柔温暖两音风铃
+    private func synthGreetChime() -> AVAudioPCMBuffer? {
+        let dur = 0.42
+        return makeBuffer(duration: dur) { ptr, count in
+            let notes: [(Double, Double)] = [(0.00, 880.0), (0.10, 1108.73)]
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                var v = 0.0
+                for (st, f) in notes {
+                    let age = t - st
+                    guard age >= 0 else { continue }
+                    let env = min(1.0, age / 0.008) * exp(-8.5 * age)
+                    v += (sin(2 * .pi * f * age) + 0.20 * sin(4 * .pi * f * age)) * env * 0.09
+                }
+                ptr[i] = Float(max(-0.5, min(0.5, v)))
+            }
+        }
+    }
+
+    /// 撑伞滑翔轻柔微风“呼～”声
+    private func synthUmbrellaWhoosh() -> AVAudioPCMBuffer? {
+        let dur = 0.24
+        return makeBuffer(duration: dur) { ptr, count in
+            var lp = 0.0, bp = 0.0
+            var seed: UInt64 = 0x99887766
+            for i in 0..<count {
+                let t = Double(i) / sampleRate
+                let u = t / dur
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let w = (Double((seed >> 33) & 0xFFFF) / 32768.0) - 1.0
+                lp += (w - lp) * (0.06 + 0.14 * sin(u * .pi))
+                bp += (lp - bp) * 0.04
+                let env = sin(u * .pi)
+                ptr[i] = Float((lp - bp) * env * 0.16)
+            }
+        }
     }
 }

@@ -263,8 +263,7 @@ import SpriteKit
     return tex
 }
 
-/// 撑伞漫步小伙伴（4 位与冬日萌宠同款画风的 3/4 侧身精致雨日小动物：小萌狗 / 小企鹅 / 小兔兔 / 小棕熊）
-/// 4x 超采样无脏灰描边纯色矢量风 + 伞柄侧握绝不遮脸 + 摇摆尾巴/翅膀 + 预烘焙 SKSpriteNode 零 SKShapeNode 开销
+/// 雨天伙伴：两位小朋友撑伞，四足萌宠穿短雨衣跑跳，其他伙伴保留走路和挥手动作。
 @MainActor final class UmbrellaWalker {
     private struct CachedTextures {
         let body: SKTexture
@@ -275,30 +274,55 @@ import SpriteKit
         let tailSize: CGSize
         let tailAnchor: CGPoint
     }
-    private static var textureCache: [Int: CachedTextures] = [:]
-    private static var artworkCache: [Int: SKTexture] = [:]
-    static let styleCount = 8
+    enum Pose: Int, CaseIterable {
+        case walkA = 0
+        case walkB = 1
+        case jump  = 2
+        case wave  = 3
+    }
 
-    /// 优先加载应用内手绘水彩风精灵贴图（波妞风萌娃 + 宫崎骏风森林/魔法小精灵）
-    private static func bundledArtwork(for style: Int) -> SKTexture? {
-        let key = style % self.styleCount
-        if let hit = artworkCache[key] { return hit }
-        let name = "buddy_\(key)"
-        let candidates: [URL?] = [
-            Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "RainBuddies"),
-            Bundle.main.resourceURL?.appendingPathComponent("RainBuddies/\(name).png"),
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("assets/rain_buddies/\(name).png"),
-        ]
-        for case let url? in candidates {
-            if let img = NSImage(contentsOf: url) {
-                let tex = SKTexture(image: img)
-                tex.filteringMode = .linear
-                artworkCache[key] = tex
-                return tex
-            }
+    private static var textureCache: [Int: CachedTextures] = [:]
+    private static var poseCache: [Int: [Pose: SKTexture]] = [:]
+    private static let petStyles = [6, 3, 10, 7, 8, 9] // 米努特、棕狸花、银虎斑、布偶、柯基、三花
+    static let styleCount = Cfg.rainBuddyLimit
+
+    /// 不同阵容包的出场顺序（0: 全部混搭 / 1: 萌宠专场 / 2: 吉卜力经典）
+    static func roster(forPack pack: Int) -> [Int] {
+        switch pack {
+        case 1:  return petStyles
+        case 2:  return [0, 1, 2, 4, 5]
+        default: return [6, 3, 10, 8, 7, 0, 1, 9, 2, 4, 5]
         }
-        return nil
+    }
+
+    /// 四足伙伴只加载跑、跳两张图。迈步使用脚部网格，避免切换时脸和雨衣抖动。
+    private static func bundledPoses(for style: Int) -> [Pose: SKTexture]? {
+        let key = abs(style) % self.styleCount
+        if let hit = poseCache[key] { return hit }
+        let keys: [Pose] = petStyles.contains(key) ? [.walkA, .jump] : Pose.allCases
+        var list: [Pose: SKTexture] = [:]
+        for pose in keys {
+            let name = "buddy3d_\(key)_\(pose.rawValue)"
+            let candidates: [URL?] = [
+                Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "RainBuddies"),
+                Bundle.main.resourceURL?.appendingPathComponent("RainBuddies/\(name).png"),
+                URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                    .appendingPathComponent("assets/rain_buddies/\(name).png"),
+            ]
+            var loaded: SKTexture?
+            for case let url? in candidates {
+                if let img = NSImage(contentsOf: url) {
+                    let tex = SKTexture(image: img)
+                    tex.filteringMode = .linear
+                    loaded = tex
+                    break
+                }
+            }
+            guard let t = loaded else { return nil }
+            list[pose] = t
+        }
+        poseCache[key] = list
+        return list
     }
 
     private static func fillEllipse(_ ctx: CGContext, cx: CGFloat, cy: CGFloat, w: CGFloat, h: CGFloat, color: NSColor) {
@@ -712,22 +736,23 @@ import SpriteKit
     }
 
     enum GaitKind {
-        case skip      // 波妞风红裙女孩：欢快蹦跳小跑
-        case waddle    // 龙猫风荷叶精灵：憨厚左右大摇摆
-        case scurry    // 煤炭球小精灵：弹性小碎步急走急停
-        case jaunt     // 鹅黄雨衣小男孩：轻快好奇散步
-        case prance    // 黑猫：灵动猫步轻跃
-        case twirler   // 粉雨衣双马尾女孩：摇曳步态+爱转伞
-        case bunnyHop  // 嫩芽小白兔：真正蓄力兔跳
-        case frogHop   // 青蛙帽萌娃：踩水小蛙跳
+        case skip      // 0 波妞风红裙女孩：元气双节拍小跳跑
+        case waddle    // 1 龙猫风植绒森林精灵：憨厚左右大摇摆
+        case scurry    // 2 煤炭球毛绒小精灵：果冻高频小碎步
+        case prance    // 轻盈猫步
+        case bunnyHop  // 4 嫩芽奶油瓷小白兔：蓄力兔跳
+        case frogHop   // 5 青蛙帽雨衣萌娃：踩水小蛙跳
     }
 
     enum Behavior {
         case walk
+        case waveAtYou(remaining: CGFloat, duration: CGFloat)
         case idleLook(remaining: CGFloat, peekDir: CGFloat)
         case crouchHop(elapsed: CGFloat, crouchDur: CGFloat, launched: Bool)
         case happyTwirl(remaining: CGFloat, duration: CGFloat)
         case dashBurst(remaining: CGFloat)
+        case chaseBuddy(targetIdx: Int, remaining: CGFloat)
+        case passing(elapsed: CGFloat, duration: CGFloat, distance: CGFloat, lift: CGFloat)
     }
 
     private static var shadowTexture: SKTexture? = {
@@ -753,9 +778,16 @@ import SpriteKit
         return SKTexture(image: img)
     }()
 
-    let style: Int               // 0..7：波妞红裙女孩 / 荷叶森林精灵 / 煤炭球精灵 / 鹅黄雨衣男孩 / 红结黑猫 / 粉雨衣女孩 / 嫩芽小白兔 / 青蛙帽萌娃
+    let style: Int               // 与 buddy3d_<style>_<pose>.png 对应
     let gait: GaitKind
     let usesArtworkSprite: Bool
+    let poses: [Pose: SKTexture]?
+    let isQuadruped: Bool
+    let carriesUmbrella: Bool
+    let artSprite: SKSpriteNode?
+    let reflectionSprite: SKSpriteNode?
+    let depthScale: CGFloat      // 0.95..1.08 细微前后景深缩放与层级排序
+    var currentPose: Pose = .walkA
     let root = SKNode()
     let shadowNode: SKSpriteNode?
     let body = SKNode()
@@ -770,14 +802,28 @@ import SpriteKit
     var dir: CGFloat
     var facingScale: CGFloat     // 平滑转向缩放（避免 1 帧硬翻转）
     var walkSpeed: CGFloat
-    var gliding = true           // true = 撑伞在空中缓缓飘降
+    var gliding = true           // true = 在空中缓缓飘降
     var dragging = false
     weak var windowPile: Pile?
     var onDock = false
+    var dockStay: CGFloat = 0
+    var dockCooldown: CGFloat = 0
     var stepPhase: CGFloat = 0
     var pauseTimer: CGFloat = 0
     var spinBoost: CGFloat = 0
     var behavior: Behavior = .walk
+    var isPassing: Bool {
+        if case .passing = behavior { return true }
+        return false
+    }
+    var forwardSpeed: CGFloat {
+        switch behavior {
+        case .walk: return walkSpeed
+        case .dashBurst: return walkSpeed * 1.8
+        case .chaseBuddy: return walkSpeed * 1.65
+        default: return 0
+        }
+    }
     var behaviorCooldown: CGFloat = 1.8
     var hopY: CGFloat = 0        // 地面原地跳跃/兔跳高度偏移
     var hopVy: CGFloat = 0
@@ -786,11 +832,69 @@ import SpriteKit
     var stepSplashAcc: CGFloat = 0
     var greetCooldown: CGFloat = 2.0
     var mouseReactCooldown: CGFloat = 2.5
+    var furShakeTimer: CGFloat = 0
+    var waveAfterLand: Bool = false
+    var doubleHopRemaining: Int = 0
+    var floatyGlide: Bool = false
+
+    func setPose(_ requested: Pose) {
+        let pose: Pose = isQuadruped && requested != .jump ? .walkA : requested
+        guard currentPose != pose, let tex = poses?[pose] else { return }
+        currentPose = pose
+        artSprite?.texture = tex
+        reflectionSprite?.texture = tex
+        if isQuadruped { setPetStride(nil) }
+    }
+
+    func stridePose(_ step: CGFloat) -> Pose {
+        if isQuadruped { return .walkA }
+        return step >= 0 ? .walkA : .walkB
+    }
+
+    // 在同一张跑姿上交替抬脚，只变形底部，头和雨衣不受影响。
+    private static let petStrides: [SKWarpGeometryGrid] = {
+        let cols = 10, rows = 10
+        var points: [SIMD2<Float>] = []
+        for j in 0...rows {
+            for i in 0...cols {
+                points.append(SIMD2(Float(i) / Float(cols), Float(j) / Float(rows)))
+            }
+        }
+        return (0..<24).map { frame in
+            let angle = Float(frame) * 2 * .pi / 24
+            let moved = points.map { p -> SIMD2<Float> in
+                let foot = max(0, 1 - p.y * 5)
+                let side = min(1, max(-1, (p.x - 0.5) * 7))
+                let dx = side * foot * sin(angle) * 0.054
+                let dy = max(0, side * cos(angle)) * foot * 0.045
+                return p + SIMD2(dx, dy)
+            }
+            return SKWarpGeometryGrid(columns: cols, rows: rows, sourcePositions: points, destinationPositions: moved)
+        }
+    }()
+    private var petStrideFrame: Int?
+
+    func setPetStride(_ phase: CGFloat?) {
+        let frame = phase.map { phase in
+            let progress = phase.truncatingRemainder(dividingBy: 2 * .pi) / (2 * .pi)
+            return Int(progress * CGFloat(Self.petStrides.count)) % Self.petStrides.count
+        }
+        guard petStrideFrame != frame else { return }
+        petStrideFrame = frame
+        let warp = frame.map { Self.petStrides[$0] }
+        artSprite?.warpGeometry = warp
+        reflectionSprite?.warpGeometry = warp
+    }
 
     init(style: Int, x: CGFloat, y: CGFloat) {
         self.style = style
-        let kinds: [GaitKind] = [.skip, .waddle, .scurry, .jaunt, .prance, .twirler, .bunnyHop, .frogHop]
+        let key = abs(style) % Self.styleCount
+        self.isQuadruped = Self.petStyles.contains(key)
+        self.carriesUmbrella = key == 0 || key == 5
+        let kinds: [GaitKind] = [.skip, .waddle, .scurry, .prance, .bunnyHop, .frogHop,
+                                 .waddle, .prance, .skip, .prance, .waddle]
         self.gait = kinds[abs(style) % kinds.count]
+        self.depthScale = rnd(0.95, 1.07)
         self.x = x
         self.y = y
         self.dir = Bool.random() ? 1 : -1
@@ -801,15 +905,13 @@ import SpriteKit
         case .skip:     self.walkSpeed = rnd(38, 48)
         case .prance:   self.walkSpeed = rnd(36, 46)
         case .bunnyHop: self.walkSpeed = rnd(34, 44)
-        case .frogHop:  self.walkSpeed = rnd(30, 40)
-        case .twirler:  self.walkSpeed = rnd(30, 38)
-        case .jaunt:    self.walkSpeed = rnd(32, 42)
+        case .frogHop:  self.walkSpeed = rnd(32, 42)
         }
         self.stepPhase = rnd(0, 6.28)
-        self.behaviorCooldown = rnd(1.4, 3.6)
+        self.behaviorCooldown = rnd(1.5, 3.6)
 
         if let st = Self.shadowTexture {
-            let sh = SKSpriteNode(texture: st, size: CGSize(width: 40, height: 11))
+            let sh = SKSpriteNode(texture: st, size: CGSize(width: 44 * depthScale, height: 12 * depthScale))
             sh.position = CGPoint(x: 0, y: 1.5)
             sh.zPosition = -0.6
             root.addChild(sh)
@@ -818,19 +920,35 @@ import SpriteKit
             self.shadowNode = nil
         }
 
-        if let artTex = Self.bundledArtwork(for: style) {
+        if let poseTexs = Self.bundledPoses(for: style), let initial = poseTexs[.walkA] {
             self.usesArtworkSprite = true
+            self.poses = poseTexs
             self.tailNode = nil
             self.legL = nil
             self.legR = nil
-            let sprite = SKSpriteNode(texture: artTex, size: CGSize(width: 64, height: 64))
+            let s: CGFloat = 68.0 * depthScale
+            let sprite = SKSpriteNode(texture: initial, size: CGSize(width: s, height: s))
             sprite.anchorPoint = CGPoint(x: 0.5, y: 0.0)
             sprite.position = .zero
             umbrella.position = .zero
             umbrella.addChild(sprite)
             body.addChild(umbrella)
+            self.artSprite = sprite
+
+            // 水面 / 玻璃 Dock 倒影（镜像当前实时 3D 姿态，随跳跃高度淡出缩放，极大增强三维空间落脚感！）
+            let refl = SKSpriteNode(texture: initial, size: CGSize(width: s, height: s))
+            refl.anchorPoint = CGPoint(x: 0.5, y: 0.0)
+            refl.position = CGPoint(x: 0, y: 2.0)
+            refl.yScale = -0.34
+            refl.alpha = 0.0
+            refl.zPosition = -0.7
+            root.addChild(refl)
+            self.reflectionSprite = refl
         } else {
             self.usesArtworkSprite = false
+            self.poses = nil
+            self.artSprite = nil
+            self.reflectionSprite = nil
             let tex = Self.textures(for: style)
 
             let tail = SKSpriteNode(texture: tex.tail, size: tex.tailSize)
@@ -840,13 +958,15 @@ import SpriteKit
             body.addChild(tail)
             self.tailNode = tail
 
-            let umbSprite = SKSpriteNode(texture: tex.umbrella, size: CGSize(width: 68, height: 68))
-            umbSprite.anchorPoint = CGPoint(x: 0.5, y: 0)
-            umbSprite.position = CGPoint(x: -12.0, y: -14.0)
-            umbrella.position = CGPoint(x: 12.0, y: 14.0)
-            umbrella.zPosition = -0.15
-            umbrella.addChild(umbSprite)
-            body.addChild(umbrella)
+            if carriesUmbrella {
+                let umbSprite = SKSpriteNode(texture: tex.umbrella, size: CGSize(width: 68, height: 68))
+                umbSprite.anchorPoint = CGPoint(x: 0.5, y: 0)
+                umbSprite.position = CGPoint(x: -12.0, y: -14.0)
+                umbrella.position = CGPoint(x: 12.0, y: 14.0)
+                umbrella.zPosition = -0.15
+                umbrella.addChild(umbSprite)
+                body.addChild(umbrella)
+            }
 
             let lBoot = SKSpriteNode(texture: tex.boot, size: CGSize(width: 9.5, height: 6.0))
             lBoot.position = CGPoint(x: -5.5, y: 3.0)
@@ -868,95 +988,7 @@ import SpriteKit
 
         root.addChild(body)
         root.position = CGPoint(x: x, y: y)
-        root.zPosition = 7.2
-    }
-}
-
-/// 涨水后在水底优雅游动的小锦鲤/小金鱼（预烘焙纹理精灵）
-@MainActor final class RainFish {
-    private static var bodyCache: [Int: SKTexture] = [:]
-    private static var tailCache: [Int: SKTexture] = [:]
-
-    private static func textures(paletteIdx: Int) -> (body: SKTexture, tail: SKTexture) {
-        let key = paletteIdx % 4
-        if let b = bodyCache[key], let t = tailCache[key] { return (b, t) }
-        let colors: [NSColor] = [
-            NSColor(calibratedRed: 1.00, green: 0.46, blue: 0.24, alpha: 0.88),
-            NSColor(calibratedRed: 1.00, green: 0.78, blue: 0.28, alpha: 0.86),
-            NSColor(calibratedRed: 0.98, green: 0.94, blue: 0.90, alpha: 0.88),
-            NSColor(calibratedRed: 0.46, green: 0.86, blue: 0.98, alpha: 0.82),
-        ]
-        let col = colors[key]
-        let L: CGFloat = 24
-        let bodyImg = NSImage(size: NSSize(width: 32, height: 18), flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            ctx.translateBy(x: 16, y: 9)
-            let bp = CGMutablePath()
-            bp.move(to: CGPoint(x: L * 0.55, y: 0))
-            bp.addQuadCurve(to: CGPoint(x: -L * 0.45, y: 0), control: CGPoint(x: L * 0.08, y: L * 0.30))
-            bp.addQuadCurve(to: CGPoint(x: L * 0.55, y: 0), control: CGPoint(x: L * 0.08, y: -L * 0.30))
-            bp.closeSubpath()
-            ctx.addPath(bp)
-            ctx.setFillColor(col.cgColor)
-            ctx.fillPath()
-            ctx.addPath(bp)
-            ctx.setStrokeColor(NSColor(calibratedWhite: 1, alpha: 0.35).cgColor)
-            ctx.setLineWidth(0.6)
-            ctx.strokePath()
-            ctx.setFillColor(NSColor(calibratedWhite: 0.1, alpha: 0.9).cgColor)
-            ctx.fillEllipse(in: CGRect(x: L * 0.30 - 1.1, y: L * 0.06 - 1.1, width: 2.2, height: 2.2))
-            return true
-        }
-        let tailImg = NSImage(size: NSSize(width: 14, height: 16), flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            ctx.translateBy(x: 13, y: 8)
-            let tp = CGMutablePath()
-            tp.move(to: .zero)
-            tp.addLine(to: CGPoint(x: -L * 0.42, y: L * 0.26))
-            tp.addQuadCurve(to: CGPoint(x: -L * 0.42, y: -L * 0.26), control: CGPoint(x: -L * 0.26, y: 0))
-            tp.closeSubpath()
-            ctx.addPath(tp)
-            ctx.setFillColor(col.withAlphaComponent(0.70).cgColor)
-            ctx.fillPath()
-            return true
-        }
-        let bt = SKTexture(image: bodyImg), tt = SKTexture(image: tailImg)
-        bodyCache[key] = bt
-        tailCache[key] = tt
-        return (bt, tt)
-    }
-
-    let root = SKNode()
-    let tail: SKSpriteNode
-    var x: CGFloat
-    var y: CGFloat
-    var dir: CGFloat
-    var speed: CGFloat
-    var phase: CGFloat
-    var boostTimer: CGFloat = 0
-    let bodyLen: CGFloat
-
-    init(x: CGFloat, y: CGFloat, dir: CGFloat) {
-        self.x = x
-        self.y = y
-        self.dir = dir
-        self.speed = rnd(28, 48)
-        self.phase = rnd(0, 6.28)
-        self.bodyLen = rnd(16, 24)
-
-        let scale = bodyLen / 24.0
-        let tex = Self.textures(paletteIdx: Int.random(in: 0..<4))
-        let bodyNode = SKSpriteNode(texture: tex.body, size: CGSize(width: 32 * scale, height: 18 * scale))
-        root.addChild(bodyNode)
-
-        tail = SKSpriteNode(texture: tex.tail, size: CGSize(width: 14 * scale, height: 16 * scale))
-        tail.anchorPoint = CGPoint(x: 13.0 / 14.0, y: 0.5)
-        tail.position = CGPoint(x: -bodyLen * 0.40, y: 0)
-        root.addChild(tail)
-
-        root.position = CGPoint(x: x, y: y)
-        root.xScale = dir
-        root.zPosition = 4.6
+        root.zPosition = 7.0 + (depthScale - 0.95) * 4.0
     }
 }
 
@@ -974,18 +1006,22 @@ import SpriteKit
     private let backWaveTex: SKTexture
     private let frontWaveTex: SKTexture
     private let causticTex: SKTexture
-    private let bubbleTex: SKTexture
+    let life = TideLife()
+    private let scenery = SKNode()
+    private let reef = SKSpriteNode(texture: TideArtwork.load("reef"))
+    private let glints = SKSpriteNode(texture: TideArtwork.load("glints"))
+    private let shafts = SKSpriteNode(texture: TideArtwork.load("shafts"))
     private let causticLayer = SKNode()
     private var caustics: [SKSpriteNode] = []
     private var lastLayoutWidth: CGFloat = 0
 
-    var currentHeight: CGFloat = 10.0    // 平时保持 10pt 清澈浅水洼；涨水时升到 180~260pt
+    var currentHeight: CGFloat = 10.0
+    private var waveStrength: CGFloat = 1
     var previewFloodActive = false       // 用户点「体验涨水」时保持涨水预览
-    private var bubbleAcc: CGFloat = 0
 
     init(size: CGSize) {
-        let backCol = NSColor(calibratedRed: 0.16, green: 0.46, blue: 0.72, alpha: 0.26)
-        let frontCol = NSColor(calibratedRed: 0.24, green: 0.58, blue: 0.84, alpha: 0.30)
+        let backCol = NSColor(calibratedRed: 0.035, green: 0.21, blue: 0.40, alpha: 0.34)
+        let frontCol = NSColor(calibratedRed: 0.10, green: 0.51, blue: 0.76, alpha: 0.26)
         let crestCol = CGColor(red: 0.82, green: 0.96, blue: 1.00, alpha: 0.68)
 
         backWaveTex = makeSeamlessWaveTexture(tileWidth: Self.tileW, stripHeight: Self.waveStripH,
@@ -993,9 +1029,14 @@ import SpriteKit
         frontWaveTex = makeSeamlessWaveTexture(tileWidth: Self.tileW, stripHeight: Self.waveStripH,
                                                amplitude: Self.waveAmp, fillColor: frontCol.cgColor, crestColor: crestCol)
         causticTex = makeCausticTexture()
-        bubbleTex = makeRainBubbleTexture()
 
-        backFill = SKSpriteNode(color: backCol, size: CGSize(width: size.width, height: 0))
+        let depthTint = makeRetinaTexture(size: CGSize(width: 2, height: 80)) { ctx in
+            let colors = [CGColor(red: 0.014, green: 0.048, blue: 0.13, alpha: 0.54), backCol.cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) {
+                ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: 80), options: [])
+            }
+        }
+        backFill = SKSpriteNode(texture: depthTint, size: CGSize(width: size.width, height: 0))
         backFill.anchorPoint = .zero
         backFill.position = .zero
         backFill.zPosition = 4.2
@@ -1014,6 +1055,18 @@ import SpriteKit
         root.addChild(causticLayer)
         root.addChild(frontFill)
         root.addChild(frontWaveRow)
+        // 全景只取透明海床和波光，不铺静态背景，也不重复显示图中的生物。
+        reef.anchorPoint = CGPoint(x: 0.5, y: 0)
+        reef.zPosition = 4.32
+        shafts.anchorPoint = CGPoint(x: 0.5, y: 1)
+        shafts.zPosition = 4.36
+        shafts.blendMode = .add
+        glints.zPosition = 4.9
+        glints.blendMode = .add
+        scenery.addChild(reef)
+        scenery.addChild(shafts)
+        scenery.addChild(glints)
+        root.addChild(scenery)
         rebuildCaustics(width: size.width)
     }
 
@@ -1050,11 +1103,12 @@ import SpriteKit
     }
 
     func surfaceY(at x: CGFloat, time t: CGFloat) -> CGFloat {
-        let amp: CGFloat = currentHeight > 24 ? 5.2 : 1.6
+        let amp: CGFloat = (currentHeight > 24 ? 5.2 : 1.6) * waveStrength
         return currentHeight + sin(x * 0.012 + t * 2.1) * amp + cos(x * 0.024 - t * 1.4) * (amp * 0.45)
     }
 
-    func step(dt: CGFloat, time t: CGFloat, size: CGSize, idleSeconds: Double, hasFullscreen: Bool) {
+    func step(dt: CGFloat, time t: CGFloat, size: CGSize, idleSeconds: Double, hasFullscreen: Bool,
+              mouse: CGPoint? = nil) {
         if abs(size.width - lastLayoutWidth) > 1 {
             rebuildCaustics(width: size.width)
         }
@@ -1069,18 +1123,21 @@ import SpriteKit
         }()
 
         let basePuddle: CGFloat = (hasFullscreen || !Cfg.rainIdleFloodEnabled) ? 0 : 10.0
-        let maxFloodH = min(260, size.height * 0.25)
+        let maxFloodH = size.height * CGFloat(Cfg.rainFloodPercent) / 100
         let targetH: CGFloat = wantsFlood ? maxFloodH : basePuddle
 
-        // 涨水缓慢浪漫（约 12 秒涨满），退潮利落爽快（触碰鼠标键盘 1.2 秒内退回浅水洼！）
+        // 按屏高缩放速度，外接高分屏的全屏预览也能在四秒内涨满。
         if targetH > currentHeight {
-            let riseRate: CGFloat = previewFloodActive ? 68.0 : (16.0 + Cfg.intensityFraction * 18.0)
+            let riseRate = previewFloodActive ? max(68, targetH / 4) : max(16, targetH / (13 - Cfg.intensityFraction * 5))
             currentHeight = min(targetH, currentHeight + riseRate * dt)
         } else if targetH < currentHeight {
             let drainRate: CGFloat = max(140.0, (currentHeight - targetH) * 2.8)
             currentHeight = max(targetH, currentHeight - drainRate * dt)
         }
 
+        life.step(parent: root, dt: dt, time: t, width: size.width, height: currentHeight,
+                  mouse: mouse, active: !hasFullscreen && Cfg.rainIdleFloodEnabled)
+        scenery.isHidden = currentHeight < 36
         if currentHeight < 1.0 {
             backFill.isHidden = true
             frontFill.isHidden = true
@@ -1090,15 +1147,17 @@ import SpriteKit
             return
         }
 
-        backWaveRow.isHidden = false
-        frontWaveRow.isHidden = false
+        // 接近屏顶时逐渐收平波浪，避免 100% 时波谷留下未覆盖的条带。
+        waveStrength = min(1, max(0, (size.height - currentHeight) / Self.waveStripH))
+        backWaveRow.isHidden = waveStrength == 0
+        frontWaveRow.isHidden = waveStrength == 0
 
-        let waveScaleY: CGFloat = currentHeight > 24 ? 0.95 : 0.42
+        let waveScaleY: CGFloat = (currentHeight > 24 ? 0.95 : 0.42) * waveStrength
         let effectiveStripH = Self.waveStripH * waveScaleY
         let backOffset = (t * 36).truncatingRemainder(dividingBy: Self.tileW)
         let frontOffset = (t * 58).truncatingRemainder(dividingBy: Self.tileW)
 
-        let backBaseY = floor(max(0, currentHeight + 2.0 - effectiveStripH * 0.68))
+        let backBaseY = floor(max(0, currentHeight + 2.0 * waveStrength - effectiveStripH * 0.68))
         let frontBaseY = floor(max(0, currentHeight - effectiveStripH * 0.68))
 
         backWaveRow.yScale = waveScaleY
@@ -1122,6 +1181,21 @@ import SpriteKit
 
         // 水下柔和晃动的焦散光带（涨水时浮现）
         let deepFrac = max(0, min(1, (currentHeight - 28) / 80))
+        if !scenery.isHidden {
+            let mid = size.width * 0.5
+            let depth = min(1, max(0, (currentHeight - 36) / 140))
+            let drift = sin(t * 0.24)
+            reef.size = CGSize(width: size.width, height: min(size.width * 0.20, currentHeight * 0.56))
+            reef.position = CGPoint(x: mid, y: 0)
+            reef.alpha = depth * 0.79
+            shafts.size = CGSize(width: size.width * 1.12, height: currentHeight - 10)
+            shafts.position = CGPoint(x: mid + drift * mid * 0.10, y: currentHeight - 10)
+            shafts.alpha = depth * (0.22 + 0.05 * cos(t * 0.61))
+            shafts.isHidden = Cfg.saveBattery
+            glints.size = CGSize(width: size.width * 1.12, height: min(75, currentHeight * 0.52))
+            glints.position = CGPoint(x: mid - drift * mid * 0.08, y: currentHeight - glints.size.height * 0.15)
+            glints.alpha = depth * waveStrength * 0.80
+        }
         causticLayer.isHidden = deepFrac < 0.02
         if !causticLayer.isHidden {
             for (idx, c) in caustics.enumerated() {
@@ -1132,27 +1206,6 @@ import SpriteKit
             }
         }
 
-        // 涨水或退潮时冒出清脆小气泡
-        if currentHeight > 26 {
-            bubbleAcc += dt
-            let interval: CGFloat = (targetH < currentHeight) ? 0.08 : 0.28
-            if bubbleAcc >= interval {
-                bubbleAcc = 0
-                let bx = rnd(24, size.width - 24)
-                let d = rnd(3.8, 7.2)
-                let bubble = SKSpriteNode(texture: bubbleTex, size: CGSize(width: d, height: d))
-                bubble.position = CGPoint(x: bx, y: rnd(4, max(8, currentHeight * 0.35)))
-                bubble.zPosition = 4.7
-                root.addChild(bubble)
-                let riseH = max(14, currentHeight - bubble.position.y)
-                let dur = TimeInterval(riseH / rnd(52, 85))
-                bubble.run(.sequence([
-                    .group([.moveBy(x: rnd(-12, 12), y: riseH, duration: dur),
-                            .sequence([.wait(forDuration: dur * 0.75), .fadeOut(withDuration: dur * 0.25)])]),
-                    .removeFromParent(),
-                ]))
-            }
-        }
     }
 }
 
@@ -1200,7 +1253,8 @@ extension SnowScene {
     /// 严格按当前世界切换冬日/雨日专属实体，互不串戏
     func syncWorldVisibility() {
         let isW = Cfg.ambientTheme.isWinter && !hasFullscreenApp
-        let isR = Cfg.ambientTheme.isRain && !hasFullscreenApp
+        // 全屏避让由桌面覆盖层负责隐藏和暂停，切换空间时保留原有阵容。
+        let isR = Cfg.ambientTheme.isRain
 
         if !isW {
             garlandRoot.isHidden = true
@@ -1247,10 +1301,6 @@ extension SnowScene {
             clearRainEntities()
         }
 
-        // 雨声合成器仅在雨日世界生效
-        RainAudioEngine.shared.sync(enabled: Cfg.ambientTheme.isRain && Cfg.rainAudioEnabled && !isPaused,
-                                    volume: Cfg.rainAudioVolume,
-                                    intensity: Float(Cfg.intensityFraction))
     }
 
     func applyAmbientTheme(_ theme: AmbientTheme, animated: Bool = true) {
@@ -1350,7 +1400,7 @@ extension SnowScene {
         f.node.alpha = f.baseAlpha * factor * tw
     }
 
-    // MARK: - 雨日核心物理：弹跳水珠 + 窗侧流淌水线 + 撑伞伙伴 + 涨水与小鱼 + 闪电远雷
+    // MARK: - 雨日核心物理：弹跳水珠 + 窗侧流淌水线 + 雨天伙伴 + 涨水与小鱼 + 闪电远雷
 
     func clearRainEntities() {
         for tr in edgeTrickles {
@@ -1373,8 +1423,7 @@ extension SnowScene {
         for u in umbrellaWalkers { u.root.removeFromParent() }
         umbrellaWalkers.removeAll()
         draggedUmbrella = nil
-        for f in rainFishes { f.root.removeFromParent() }
-        rainFishes.removeAll()
+        rainFlood?.life.clear()
         windowWetness.removeAll()
         rainFlood?.previewFloodActive = false
         rainFlood?.currentHeight = 0
@@ -1540,10 +1589,11 @@ extension SnowScene {
         }
     }
 
-    // MARK: - 撑伞小伙伴生成与交互
+    // MARK: - 雨天伙伴生成与交互
 
     func syncUmbrellaWalkersCount() {
-        let target = (Cfg.ambientTheme.isRain && Cfg.rainUmbrellaEnabled && !hasFullscreenApp) ? Cfg.rainUmbrellaCount : 0
+        let target = (Cfg.ambientTheme.isRain && Cfg.rainUmbrellaEnabled)
+            ? (assignedStyles?.count ?? Cfg.rainUmbrellaCount) : 0
         while umbrellaWalkers.count > target {
             let u = umbrellaWalkers.removeLast()
             if draggedUmbrella === u { draggedUmbrella = nil }
@@ -1554,9 +1604,27 @@ extension SnowScene {
         }
     }
 
+    func rebuildUmbrellaWalkers() {
+        for u in umbrellaWalkers {
+            if draggedUmbrella === u { draggedUmbrella = nil }
+            u.root.removeFromParent()
+        }
+        umbrellaWalkers.removeAll()
+        syncUmbrellaWalkersCount()
+    }
+
     func spawnUmbrellaWalker(fromTop: Bool = true) {
-        let style = umbrellaWalkers.count % UmbrellaWalker.styleCount
-        let sx = rnd(80, max(160, size.width - 80))
+        let roster = UmbrellaWalker.roster(forPack: Cfg.rainBuddyPack)
+        let style = assignedStyles?[umbrellaWalkers.count] ?? roster[umbrellaWalkers.count % roster.count]
+        // 优先填补空位，阵容刚落地时不会都挤在同一段 Dock 上。
+        let slots = max(1, assignedStyles?.count ?? Cfg.rainUmbrellaCount)
+        let stride = size.width / CGFloat(slots)
+        let positions = (0..<slots).map { (CGFloat($0) + 0.5) * stride }
+        func clearance(_ x: CGFloat) -> CGFloat {
+            umbrellaWalkers.map { abs($0.x - x) }.min() ?? 0
+        }
+        let sx = umbrellaWalkers.isEmpty ? (positions.randomElement() ?? size.width / 2)
+            : (positions.max { clearance($0) < clearance($1) } ?? size.width / 2)
         let sy = fromTop ? (size.height + rnd(20, 90)) : rnd(size.height * 0.45, size.height * 0.85)
         let u = UmbrellaWalker(style: style, x: sx, y: sy)
         u.gliding = true
@@ -1567,29 +1635,188 @@ extension SnowScene {
 
     func umbrellaAt(_ m: CGPoint) -> UmbrellaWalker? {
         guard Cfg.ambientTheme.isRain && Cfg.rainUmbrellaEnabled else { return nil }
-        for u in umbrellaWalkers.reversed() {
-            if abs(m.x - u.x) < 30 && m.y >= u.y - 6 && m.y <= u.y + 64 {
-                return u
-            }
+        return umbrellaWalkers.filter {
+            !$0.root.isHidden && abs(m.x - $0.x) < 30 && abs(m.y - ($0.y + $0.body.position.y + 29)) <= 35
+        }.min {
+            hypot(m.x - $0.x, m.y - $0.y - $0.body.position.y - 29) <
+            hypot(m.x - $1.x, m.y - $1.y - $1.body.position.y - 29)
         }
-        return nil
     }
 
     func triggerUmbrellaReaction(_ u: UmbrellaWalker) {
-        u.spinBoost = 0.72
-        u.vy = 168
-        u.gliding = true
-        u.windowPile = nil
-        u.onDock = false
+        BuddySFXEngine.shared.playTap(style: u.style)
+        let sKey = abs(u.style) % UmbrellaWalker.styleCount
         u.hopY = 0
         u.hopVy = 0
-        u.squash = 0.20
-        u.squashVel = 0.8
-        u.behavior = .walk
-        spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 62), symbols: ["✨", "🎵", "💧", "🌸"])
-        for _ in 0..<8 {
-            spawnBounceDrop(at: CGPoint(x: u.x + rnd(-18, 18), y: u.y + 52),
-                            vel: CGVector(dx: rnd(-95, 95), dy: rnd(75, 165)))
+        u.waveAfterLand = false
+        u.doubleHopRemaining = 0
+        u.floatyGlide = false
+
+        switch sKey {
+        case 6: // 乳白米努特：抖毛甩水珠，再轻轻起跳。
+            u.furShakeTimer = 0.56
+            u.spinBoost = 0.0
+            u.gliding = false
+            u.hopVy = 135
+            u.squash = 0.20
+            u.waveAfterLand = true
+            u.behavior = .waveAtYou(remaining: 1.9, duration: 1.9)
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🐾", "💛", "✨"])
+            for _ in 0..<9 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-20, 20), y: u.y + rnd(18, 52)),
+                                vel: CGVector(dx: rnd(-110, 110), dy: rnd(45, 115)))
+            }
+
+        case 3: // 绿雨衣狸花：眯眼向前扑，张嘴笑着落地。
+            u.spinBoost = 0
+            u.gliding = true
+            u.vx = u.dir * 126
+            u.vy = 146
+            u.squash = 0.18
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 64), symbols: ["🍃", "🐾"])
+
+        case 10: // 蓝雨衣银虎斑：轻轻弹起。
+            u.spinBoost = 0
+            u.gliding = true
+            u.vx = 0
+            u.vy = 98
+            u.squash = -0.24
+            u.squashVel = 0.8
+            u.waveAfterLand = true
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 64), symbols: ["🔔", "💙"])
+
+        case 7, 9: // 布偶猫和三花猫保持朝向，向前跃起。
+            u.spinBoost = 0
+            u.vy = 178
+            u.vx = u.dir * 38
+            u.gliding = true
+            u.windowPile = nil
+            u.onDock = false
+            u.squash = 0.22
+            u.waveAfterLand = true
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🐾", "💗", "🎵"])
+            for _ in 0..<8 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 52),
+                                vel: CGVector(dx: rnd(-85, 85), dy: rnd(65, 145)))
+            }
+
+        case 8: // 短腿柯基：兴奋原地 3D 转圈 + 双连短腿 Q 弹狂跳！
+            u.gliding = false
+            u.hopVy = 152
+            u.doubleHopRemaining = 1
+            u.squash = 0.22
+            let dur: CGFloat = 0.72
+            u.behavior = .happyTwirl(remaining: dur, duration: dur)
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🦴", "💛", "✨"])
+            spawnRainRipple(at: CGPoint(x: u.x, y: u.y + 2))
+            for _ in 0..<9 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 12),
+                                vel: CGVector(dx: rnd(-95, 95), dy: rnd(70, 140)))
+            }
+
+        case 0: // 波妞风红裙女孩：踩浪花高跃滑翔 + 满天浪花气泡水珠！
+            u.spinBoost = 0.72
+            u.vy = 198
+            u.vx = u.dir * 52
+            u.gliding = true
+            u.windowPile = nil
+            u.onDock = false
+            u.squash = 0.22
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🫧", "💧", "✨"])
+            spawnRainRipple(at: CGPoint(x: u.x, y: u.y + 2))
+            for _ in 0..<13 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-22, 22), y: u.y + rnd(10, 54)),
+                                vel: CGVector(dx: rnd(-120, 120), dy: rnd(85, 185)))
+            }
+
+        case 1: // 龙猫风森林精灵：荷叶抖落晶莹雨珠 + 乘风缓缓浮空飘荡！
+            u.spinBoost = 0.0
+            u.vy = 148
+            u.gliding = true
+            u.floatyGlide = true
+            u.windowPile = nil
+            u.onDock = false
+            u.squash = 0.18
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 68), symbols: ["🍃", "💧", "✨"])
+            for _ in 0..<12 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-26, 26), y: u.y + 58),
+                                vel: CGVector(dx: rnd(-75, 75), dy: rnd(30, 95)))
+            }
+
+        case 2: // 煤炭球小精灵：毛球果冻超弹射 + 四散炸出一圈金平糖星星雨！
+            u.spinBoost = 0.62
+            u.vy = 205
+            u.vx = rnd(-55, 55)
+            u.gliding = true
+            u.windowPile = nil
+            u.onDock = false
+            u.squash = -0.25
+            u.squashVel = 2.4
+            u.behavior = .walk
+            spawnStarCandyBurst(at: CGPoint(x: u.x, y: u.y + 38))
+            for _ in 0..<6 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 46),
+                                vel: CGVector(dx: rnd(-90, 90), dy: rnd(65, 140)))
+            }
+
+        case 4: // 嫩芽小白兔精灵：超级弹簧冲天兔跳 + 嫩芽开花特效！
+            u.spinBoost = 0.45
+            u.vy = 216
+            u.gliding = true
+            u.windowPile = nil
+            u.onDock = false
+            u.squash = 0.25
+            u.waveAfterLand = true
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x - 10, y: u.y + 68), symbols: ["🌱"])
+            spawnBuddyEmote(at: CGPoint(x: u.x + 12, y: u.y + 64), symbols: ["🌸", "✨"])
+            for _ in 0..<7 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 48),
+                                vel: CGVector(dx: rnd(-80, 80), dy: rnd(70, 150)))
+            }
+
+        default: // 5 青蛙帽萌娃：踩水连环炸出三圈大涟漪 + 活泼二段蛙跳！
+            u.gliding = false
+            u.hopVy = 172
+            u.doubleHopRemaining = 1
+            u.squash = 0.22
+            u.behavior = .walk
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🐸", "💧", "🫧"])
+            spawnRainRipple(at: CGPoint(x: u.x, y: u.y + 2))
+            spawnRainRipple(at: CGPoint(x: u.x - 14, y: u.y + 2))
+            spawnRainRipple(at: CGPoint(x: u.x + 14, y: u.y + 2))
+            for _ in 0..<10 {
+                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-18, 18), y: u.y + 6),
+                                vel: CGVector(dx: rnd(-105, 105), dy: rnd(75, 160)))
+            }
+        }
+    }
+
+    private func spawnStarCandyBurst(at pt: CGPoint) {
+        guard !Cfg.saveBattery else { return }
+        let syms = ["⭐", "✨", "🌟", "⭐", "✨"]
+        for (i, sym) in syms.enumerated() {
+            let angle = (CGFloat(i) / CGFloat(syms.count)) * .pi * 2.0 + rnd(-0.25, 0.25)
+            let dist = rnd(26, 44)
+            let lbl = SKLabelNode(text: sym)
+            lbl.fontSize = rnd(11, 14)
+            lbl.position = pt
+            lbl.zPosition = 9.2
+            lbl.setScale(0.4)
+            rainWorldRoot.addChild(lbl)
+            lbl.run(.sequence([
+                .group([
+                    .scale(to: 1.05, duration: 0.16),
+                    .moveBy(x: cos(angle) * dist, y: sin(angle) * dist + 14, duration: 0.58),
+                    .fadeOut(withDuration: 0.62),
+                ]),
+                .removeFromParent(),
+            ]))
         }
     }
 
@@ -1620,7 +1847,7 @@ extension SnowScene {
 
     // MARK: - 闪电与远雷
 
-    func triggerLightning(manual: Bool = false) {
+    func triggerLightning(manual: Bool = false, audible: Bool = true) {
         guard Cfg.ambientTheme.isRain else { return }
         boostFocusVisibility(seconds: 3.5)
 
@@ -1665,8 +1892,19 @@ extension SnowScene {
         ]))
 
         // 0.45 秒后传来低沉远雷（手动点「来道闪电」时即使没开持续雨声也会轻响远雷）
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            RainAudioEngine.shared.triggerThunder(allowStandalone: manual)
+        if audible {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, !self.isPaused, self.view != nil else { return }
+                RainAudioEngine.shared.triggerThunder(allowStandalone: manual)
+            }
+        }
+
+        // 闪电划过时，地面上的 3D 伙伴会被吓得可爱一跳（切换腾空惊吓/跳跃姿态！）
+        for u in umbrellaWalkers where !u.gliding && !u.dragging && !u.root.isHidden {
+            u.hopVy = max(u.hopVy, rnd(125, 165))
+            u.squash = 0.20
+            u.setPose(.jump)
+            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["⚡", "❗", "💧"])
         }
     }
 
@@ -1675,8 +1913,6 @@ extension SnowScene {
     func stepWorldLayers(_ dt: CGFloat) {
         stepFocusFade(dt)
         guard Cfg.ambientTheme.isRain else { return }
-
-        let waterLevel = rainFlood?.currentHeight ?? 10.0
 
         // 1. 底部活水与空闲涨水（按 0.35s 节流查询系统空闲时间，不涨潮模式下零查询）
         if Cfg.rainIdleFloodEnabled && Cfg.rainIdleFloodSeconds > 0 {
@@ -1688,46 +1924,11 @@ extension SnowScene {
         } else {
             cachedRainIdleSeconds = 0
         }
-        rainFlood?.step(dt: dt, time: t, size: size, idleSeconds: cachedRainIdleSeconds, hasFullscreen: hasFullscreenApp)
+        rainFlood?.step(dt: dt, time: t, size: size, idleSeconds: cachedRainIdleSeconds, hasFullscreen: hasFullscreenApp,
+                        mouse: (rainFlood?.currentHeight ?? 0) > 20 ? localMouse : nil)
+        let waterLevel = rainFlood?.currentHeight ?? 10.0
 
-        // 2. 水底小鱼（涨水足够深时游出来，退潮时温柔离场；鼠标靠近会欢快加速游开！）
-        let wantFish = (!hasFullscreenApp && waterLevel > 52) ? 4 : 0
-        while rainFishes.count < wantFish {
-            let dir: CGFloat = Bool.random() ? 1 : -1
-            let fx = dir > 0 ? -30 : (size.width + 30)
-            let fy = rnd(18, max(28, waterLevel - 24))
-            let fish = RainFish(x: fx, y: fy, dir: dir)
-            rainWorldRoot.addChild(fish.root)
-            rainFishes.append(fish)
-        }
-        if !rainFishes.isEmpty {
-            let mouse = NSEvent.mouseLocation
-            for i in rainFishes.indices.reversed() {
-                let f = rainFishes[i]
-                if f.boostTimer > 0 { f.boostTimer = max(0, f.boostTimer - dt) }
-                let md = hypot(mouse.x - f.x, mouse.y - f.y)
-                if md < 72 && f.boostTimer <= 0.05 {
-                    f.boostTimer = 0.85
-                    f.dir = (f.x >= mouse.x) ? 1 : -1
-                }
-                let spd = f.speed * (f.boostTimer > 0 ? 2.4 : 1.0)
-                f.x += f.dir * spd * dt
-                let maxY = max(14, waterLevel - 18)
-                f.y = min(maxY, max(12, f.y + sin(t * 2.2 + f.phase) * 14 * dt))
-                f.root.position = CGPoint(x: f.x, y: f.y)
-                f.root.xScale = f.dir
-                f.tail.zRotation = sin(t * (f.boostTimer > 0 ? 18 : 8.5) + f.phase) * 0.36
-                if wantFish == 0 && waterLevel < 26 {
-                    f.root.alpha -= dt * 2.5
-                    if f.root.alpha <= 0.02 { f.root.removeFromParent(); rainFishes.remove(at: i) }
-                } else if f.x < -60 || f.x > size.width + 60 {
-                    f.dir = -f.dir
-                    f.x = max(-55, min(size.width + 55, f.x))
-                }
-            }
-        }
-
-        // 2.5 对象池涟漪步进（零 SKAction 与节点新建开销）
+        // 2. 对象池涟漪步进（零 SKAction 与节点新建开销）
         for i in activeRipples.indices.reversed() {
             activeRipples[i].age += dt
             let p = activeRipples[i].age / activeRipples[i].duration
@@ -1813,7 +2014,7 @@ extension SnowScene {
             }
         }
 
-        // 5. 撑伞小伙伴漫步 / 滑翔 / 互动
+        // 5. 雨天伙伴漫步 / 滑翔 / 互动
         stepUmbrellaWalkers(dt, waterLevel: waterLevel)
 
         // 6. 窗口薄水膜自然缓慢蒸发
@@ -1837,22 +2038,65 @@ extension SnowScene {
         }
     }
 
-    private func stepUmbrellaWalkers(_ dt: CGFloat, waterLevel: CGFloat) {
-        guard Cfg.rainUmbrellaEnabled && !hasFullscreenApp else { return }
-        let mouse = NSEvent.mouseLocation
+    // 走路只依赖 Dock 几何位置，不要求开启「Dock 落雨溅水」产生积水层。
+    var rainDock: CGRect? {
+        guard Cfg.rainBuddyDockEnabled, let d = dockRect, d.width >= 100,
+              d.maxY + Cfg.dockTopOffset > (rainFlood?.currentHeight ?? 10) else { return nil }
+        return d.offsetBy(dx: 0, dy: Cfg.dockTopOffset)
+    }
 
-        for u in umbrellaWalkers {
+    private func dockCapacity(_ dock: CGRect) -> Int {
+        max(1, min((umbrellaWalkers.count + 1) / 2, Int(dock.width / 135)))
+    }
+
+    private func inviteToDock(_ dock: CGRect) {
+        guard t >= nextDockVisit else { return }
+        nextDockVisit = t + rnd(2.5, 4.5)
+        let guests = umbrellaWalkers.filter { $0.onDock }
+        guard guests.count < dockCapacity(dock) else { return }
+        let inset = min(55, dock.width * 0.25)
+        let candidates = umbrellaWalkers.filter { u in
+            guard !u.onDock, u.dockCooldown <= 0, !u.gliding, !u.dragging, u.windowPile == nil,
+                  !u.root.isHidden, u.hopY < 5, case .walk = u.behavior,
+                  u.x >= dock.minX + inset, u.x <= dock.maxX - inset, u.y < dock.maxY - 4 else { return false }
+            return guests.allSatisfy { abs($0.x - u.x) > 100 }
+        }
+        guard let u = candidates.randomElement() else { return }
+        // 复用撑伞飘落的重力，顶点略高于 Dock，沿原方向轻跳上台。
+        u.gliding = true
+        u.vx = u.dir * 34
+        u.vy = sqrt(2 * 235 * (dock.maxY - u.y + 20))
+        u.squash = -0.16
+    }
+
+    private func stepUmbrellaWalkers(_ dt: CGFloat, waterLevel: CGFloat) {
+        guard Cfg.rainUmbrellaEnabled && !hiddenForFullscreen else { return }
+        let mouse = localMouse
+        let dock = rainDock
+        if let dock { inviteToDock(dock) }
+        let highestFoot = max(2, size.height - 116)
+        let floorY = max(2, min(highestFoot, waterLevel - 2))
+
+        for (idx, u) in umbrellaWalkers.enumerated() {
+            u.dockCooldown = max(0, u.dockCooldown - dt)
+            if !u.dragging && !u.gliding && (u.onDock || u.windowPile != nil) && waterLevel >= u.y {
+                u.onDock = false
+                u.windowPile = nil
+                u.root.isHidden = false
+            }
             u.tailNode?.zRotation = sin(t * (u.gliding ? 11.0 : 8.0) + u.stepPhase) * 0.28
             if u.greetCooldown > 0 { u.greetCooldown = max(0, u.greetCooldown - dt) }
             if u.mouseReactCooldown > 0 { u.mouseReactCooldown = max(0, u.mouseReactCooldown - dt) }
 
-            // 阻尼弹簧压扁/拉伸形变回弹（赋予吉卜力手绘角色弹性生命感）
+            // 阻尼弹簧压扁/拉伸形变回弹（赋予 3D 手办柔和弹性生命感）
             let springAccel = -165.0 * u.squash - 14.5 * u.squashVel
             u.squashVel += springAccel * dt
-            u.squash = max(-0.28, min(0.28, u.squash + u.squashVel * dt))
+            u.squash = max(-0.26, min(0.26, u.squash + u.squashVel * dt))
 
-            // 丝滑转向插值（避免 1 帧生硬左右镜像闪烁）
-            let targetFacing = u.dir >= 0 ? CGFloat(1.0) : CGFloat(-1.0)
+            // 正面挥手时目标朝向固定为 +1（正对屏幕），其余行为丝滑转向 u.dir
+            let isFrontWave: Bool
+            if case .waveAtYou = u.behavior { isFrontWave = !u.isQuadruped } else { isFrontWave = false }
+            let targetFacing: CGFloat = isFrontWave ? 1.0 : (u.dir >= 0 ? 1.0 : -1.0)
             let diffF = targetFacing - u.facingScale
             if abs(diffF) > 0.01 {
                 u.facingScale += diffF * min(1.0, dt * 13.5)
@@ -1869,37 +2113,45 @@ extension SnowScene {
             }
 
             if u.dragging {
-                u.x = umbrellaDragTarget.x + umbrellaDragOffset.x
-                u.y = umbrellaDragTarget.y + umbrellaDragOffset.y
                 u.hopY = 0; u.hopVy = 0
+                u.setPose(.jump)
                 u.root.position = CGPoint(x: u.x, y: u.y)
-                let swing = max(-0.38, min(0.38, -umbrellaDragVel.dx * 0.0011)) + sin(t * 13.5 + u.stepPhase) * 0.06
+                let swing = max(-0.36, min(0.36, -umbrellaDragVel.dx * 0.0011)) + sin(t * 13.5 + u.stepPhase) * 0.06
                 u.umbrella.zRotation = swing
                 u.body.position.y = 0
-                u.body.xScale = safeFacing * 0.94
-                u.body.yScale = 1.06
+                u.body.xScale = safeFacing * 0.95
+                u.body.yScale = 1.05
                 u.shadowNode?.alpha = 0
+                u.reflectionSprite?.alpha = 0
                 continue
             }
 
             if u.gliding {
-                // 撑伞优雅飘降：随微风左右摆荡，伞面微微鼓风拉伸
-                u.vy = max(-66, u.vy - 235 * dt)
+                // 撑伞优雅飘降：龙猫支持更轻柔的森林浮空飘落，其余随微风摆荡
+                u.setPose(.jump)
+                let maxFall: CGFloat = u.floatyGlide ? -36 : -66
+                let grav: CGFloat = u.floatyGlide ? 155 : 235
+                u.vy = max(maxFall, u.vy - grav * dt)
                 let swayFreq: CGFloat = (u.gait == .scurry) ? 3.6 : 2.7
                 let swayX = sin(t * swayFreq + u.stepPhase) * 28 + Cfg.windBias * 58
                 u.vx *= max(0, 1 - 2.1 * dt)
                 let prevY = u.y
                 u.x += (u.vx + swayX) * dt
                 u.y += u.vy * dt
+                if u.vy > 0 && u.y > size.height - 80 {
+                    u.y = size.height - 80
+                    u.vy = -u.vy * 0.25
+                }
                 u.hopY = 0; u.hopVy = 0
-                let glideTilt = sin(t * swayFreq + u.stepPhase) * 0.16 + Cfg.windBias * 0.11
+                let glideTilt = sin(t * swayFreq + u.stepPhase) * 0.14 + Cfg.windBias * 0.10
                 u.umbrella.zRotation = glideTilt
                 u.body.position.y = 0
-                u.body.xScale = safeFacing * (0.97 - u.squash * 0.45)
-                u.body.yScale = 1.03 + u.squash * 0.55 + sin(t * 4.5 + u.stepPhase) * 0.02
+                u.body.xScale = safeFacing * (0.98 - u.squash * 0.40)
+                u.body.yScale = 1.02 + u.squash * 0.50 + sin(t * 4.5 + u.stepPhase) * 0.018
                 u.legL?.zRotation = 0.14 + sin(t * 9 + u.stepPhase) * 0.10
                 u.legR?.zRotation = -0.14 - sin(t * 9 + u.stepPhase) * 0.10
                 u.shadowNode?.alpha = 0
+                u.reflectionSprite?.alpha = 0
 
                 if u.x < 24 { u.x = 24; u.vx = abs(u.vx); u.dir = 1 }
                 else if u.x > size.width - 24 { u.x = size.width - 24; u.vx = -abs(u.vx); u.dir = -1 }
@@ -1908,14 +2160,16 @@ extension SnowScene {
                 if u.vy < 0 {
                     var landed = false
                     var landedOnWater = false
-                    if let d = dockPile, u.x >= d.minX + 12 && u.x <= d.minX + d.width - 12,
-                       prevY >= d.topY - 2 && u.y <= d.topY + 2 {
-                        u.y = d.topY; u.gliding = false; u.onDock = true; u.windowPile = nil
+                    if let d = dock, u.dockCooldown <= 0, u.x >= d.minX + 12 && u.x <= d.maxX - 12,
+                       prevY >= d.maxY - 2 && u.y <= d.maxY + 2,
+                       umbrellaWalkers.filter({ $0.onDock }).count < dockCapacity(d) {
+                        u.y = d.maxY; u.gliding = false; u.onDock = true; u.windowPile = nil
+                        u.dockStay = rnd(14, 30)
                         landed = true
                     }
                     if !landed {
                         for item in order {
-                            guard let p = piles[item.id], p.width > 90,
+                            guard let p = piles[item.id], p.width > 90, p.topY > waterLevel,
                                   u.x >= p.minX + 14 && u.x <= p.minX + p.width - 14,
                                   let c = p.col(at: u.x), !p.occ[c],
                                   prevY >= p.topY - 2 && u.y <= p.topY + 4 else { continue }
@@ -1924,18 +2178,29 @@ extension SnowScene {
                             break
                         }
                     }
-                    let floorY = max(2, waterLevel - 2)
                     if !landed && u.y <= floorY {
                         u.y = floorY; u.gliding = false; u.windowPile = nil; u.onDock = false
                         landed = true
                         landedOnWater = true
                     }
                     if landed {
-                        // 软着陆压缩回弹 + 溅起水花！
+                        // 软着陆压缩回弹，切回地面姿态。
                         u.squash = -0.22
                         u.squashVel = -0.5
-                        u.behavior = .walk
-                        u.behaviorCooldown = rnd(1.5, 3.8)
+                        u.floatyGlide = false
+                        if u.waveAfterLand {
+                            u.waveAfterLand = false
+                            let dur = rnd(1.3, 1.9)
+                            u.behavior = .waveAtYou(remaining: dur, duration: dur)
+                            u.setPose(.wave)
+                        } else {
+                            u.setPose(.walkA)
+                            u.behavior = .walk
+                            u.behaviorCooldown = rnd(1.6, 3.6)
+                        }
+                        if landedOnWater {
+                            BuddySFXEngine.shared.playPuddleSplash(soft: false)
+                        }
                         spawnRainRipple(at: CGPoint(x: u.x, y: u.y + 2))
                         let dropCount = landedOnWater ? 4 : 2
                         for _ in 0..<dropCount {
@@ -1945,10 +2210,10 @@ extension SnowScene {
                     }
                 }
             } else {
-                // 地面 / 窗口顶 / Dock：根据各自角色性格演绎鲜活的散步、蹦跳、转伞、好奇互动！
+                // 地面 / 窗口顶 / Dock：结合 4 姿态真帧切换 + 3D 正面回头挥手 + 追逐/踩水/转盘自旋！
                 let onWaterSurface = (!u.onDock && u.windowPile == nil)
 
-                // 物理更新原地跳 / 兔跳的垂直弧线
+                // 物理更新原地跳 / 兔跳 / 惊吓跳的垂直弧线
                 if u.hopY > 0 || u.hopVy > 0 {
                     u.hopVy -= 520 * dt
                     u.hopY += u.hopVy * dt
@@ -1959,126 +2224,110 @@ extension SnowScene {
                         u.squash = -0.18 * impact
                         u.squashVel = -0.4
                         if onWaterSurface || u.gait == .frogHop || u.gait == .bunnyHop {
+                            if onWaterSurface && impact > 0.55 {
+                                BuddySFXEngine.shared.playPuddleSplash(soft: true)
+                            }
                             spawnRainRipple(at: CGPoint(x: u.x, y: u.y + 2))
                             for _ in 0..<(onWaterSurface ? 3 : 2) {
                                 spawnBounceDrop(at: CGPoint(x: u.x + rnd(-9, 9), y: u.y + 3),
                                                 vel: CGVector(dx: rnd(-48, 48), dy: rnd(38, 86)))
                             }
                         }
+                        if u.doubleHopRemaining > 0 {
+                            u.doubleHopRemaining -= 1
+                            u.hopVy = rnd(130, 158)
+                            u.squash = 0.20
+                        }
                     }
                 }
 
-                // 鼠标好奇反应：光标温柔靠近时转头看你 + 开心小蹦 / 冒个小表情
-                let distMouse = hypot(mouse.x - u.x, mouse.y - (u.y + 28))
-                if distMouse < 78 && u.mouseReactCooldown <= 0 && u.hopY <= 1 {
-                    u.mouseReactCooldown = rnd(5.5, 9.5)
-                    let lookDir: CGFloat = mouse.x >= u.x ? 1 : -1
-                    u.dir = lookDir
-                    if u.gait == .twirler {
-                        u.behavior = .happyTwirl(remaining: 0.62, duration: 0.62)
-                    } else {
-                        u.hopVy = rnd(115, 145)
-                        u.squash = 0.16
-                        u.behavior = .idleLook(remaining: rnd(0.9, 1.5), peekDir: lookDir)
-                    }
-                    spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 62), symbols: ["✨", "🎵", "💧"])
+                // 鼠标好奇互动：光标温柔靠近时，伙伴会停下**正面转向屏幕朝你挥手**并小蹦打招呼！
+                let distMouse = hypot(mouse.x - u.x, mouse.y - (u.y + 30))
+                if distMouse < 82 && u.mouseReactCooldown <= 0 && u.hopY <= 1 && !u.isPassing {
+                    u.mouseReactCooldown = rnd(6.0, 10.0)
+                    let dur = rnd(1.4, 2.2)
+                    u.behavior = .waveAtYou(remaining: dur, duration: dur)
+                    u.hopVy = 88
+                    u.squash = 0.14
+                    spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["👋", "✨", "💛", "🎵"])
                 }
 
                 var gaitBounce: CGFloat = 0
-                var gaitTilt: CGFloat = Cfg.windBias * 0.06
+                var gaitTilt: CGFloat = Cfg.windBias * 0.05 * u.dir
                 var gaitSx: CGFloat = 1.0
                 var gaitSy: CGFloat = 1.0
+                var desiredPose: UmbrellaWalker.Pose = .walkA
 
                 switch u.behavior {
                 case .walk:
                     u.behaviorCooldown -= dt
                     let freq: CGFloat
                     switch u.gait {
-                    case .skip:     freq = 9.2
-                    case .waddle:   freq = 5.6
-                    case .scurry:   freq = 13.5
-                    case .jaunt:    freq = 7.8
-                    case .prance:   freq = 8.8
-                    case .twirler:  freq = 7.4
-                    case .bunnyHop: freq = 6.2
-                    case .frogHop:  freq = 6.6
+                    case .skip:     freq = 8.4
+                    case .waddle:   freq = 5.4
+                    case .scurry:   freq = 12.2
+                    case .prance:   freq = 8.0
+                    case .bunnyHop: freq = 5.8
+                    case .frogHop:  freq = 6.2
                     }
                     let prevPhase = u.stepPhase
                     u.stepPhase += dt * freq
                     let s = sin(u.stepPhase)
                     let absS = abs(s)
 
+                    desiredPose = (u.hopY > 3.5) ? .jump : u.stridePose(s)
+
                     switch u.gait {
                     case .skip:
-                        // 波妞式元气轻快双节拍小跳步
-                        let speedMod = 0.80 + 0.42 * absS
+                        let speedMod = 0.80 + 0.40 * absS
                         u.x += u.dir * u.walkSpeed * speedMod * dt
-                        gaitBounce = pow(absS, 0.75) * 6.2
-                        gaitTilt = s * 0.09 - 0.055 + Cfg.windBias * 0.05 * u.dir
-                        gaitSy = 0.94 + absS * 0.10
-                        gaitSx = 1.04 - absS * 0.06
+                        gaitBounce = pow(absS, 0.78) * 5.6
+                        gaitTilt = s * 0.075 - 0.04 + Cfg.windBias * 0.04 * u.dir
+                        gaitSy = 0.95 + absS * 0.09
+                        gaitSx = 1.04 - absS * 0.05
                     case .waddle:
-                        // 龙猫式憨态左右大摇摆，每步敦实微弹
                         u.x += u.dir * u.walkSpeed * (0.85 + 0.25 * absS) * dt
-                        gaitBounce = absS * 2.4
-                        gaitTilt = s * 0.125 + Cfg.windBias * 0.04 * u.dir
-                        gaitSy = 0.96 + absS * 0.06
-                        gaitSx = 1.04 - absS * 0.04
+                        gaitBounce = absS * 2.2
+                        gaitTilt = s * 0.115 + Cfg.windBias * 0.03 * u.dir
+                        gaitSy = 0.97 + absS * 0.05
+                        gaitSx = 1.03 - absS * 0.03
                     case .scurry:
-                        // 煤炭球式果冻高频碎步，像毛球弹弹地往前溜
                         u.x += u.dir * u.walkSpeed * dt
-                        gaitBounce = absS * 4.4
-                        gaitTilt = s * 0.11 - 0.06 + Cfg.windBias * 0.05 * u.dir
-                        gaitSy = 0.91 + absS * 0.15
-                        gaitSx = 1.09 - absS * 0.11
+                        gaitBounce = absS * 4.0
+                        gaitTilt = s * 0.095 - 0.05 + Cfg.windBias * 0.04 * u.dir
+                        gaitSy = 0.92 + absS * 0.13
+                        gaitSx = 1.07 - absS * 0.09
                     case .bunnyHop, .frogHop:
-                        // 真正的蓄力小跳步（落地压扁 → 腾空前跃 → 落地溅水）
                         let cycle = u.stepPhase.truncatingRemainder(dividingBy: .pi * 2)
                         let prevCycle = prevPhase.truncatingRemainder(dividingBy: .pi * 2)
                         if prevCycle > cycle && u.hopY <= 0.5 {
-                            // 每个周期起跳一次！
-                            u.hopVy = (u.gait == .bunnyHop) ? rnd(122, 148) : rnd(108, 134)
+                            u.hopVy = (u.gait == .bunnyHop) ? rnd(125, 152) : rnd(112, 138)
                             u.squash = 0.18
                         }
-                        let airMove: CGFloat = (u.hopY > 1.0) ? 1.55 : 0.22
+                        let airMove: CGFloat = (u.hopY > 1.5) ? 1.55 : 0.20
                         u.x += u.dir * u.walkSpeed * airMove * dt
-                        if u.hopY <= 1.0 {
-                            // 起跳前的呆萌蓄力微蹲
-                            gaitSy = 0.90
-                            gaitSx = 1.09
-                            gaitTilt = (u.gait == .frogHop ? s * 0.08 : -0.04)
+                        if u.hopY <= 1.5 {
+                            desiredPose = (u.gait == .bunnyHop) ? .walkA : (s >= 0 ? .walkA : .walkB)
+                            gaitSy = 0.91
+                            gaitSx = 1.08
+                            gaitTilt = (u.gait == .frogHop ? s * 0.07 : -0.03)
                         } else {
-                            gaitTilt = (u.hopVy > 0 ? -0.10 : 0.07) + (u.gait == .frogHop ? sin(t * 10) * 0.06 : 0)
-                            gaitSy = 1.07
-                            gaitSx = 0.94
+                            desiredPose = .jump
+                            gaitTilt = (u.hopVy > 0 ? -0.08 : 0.06) + (u.gait == .frogHop ? sin(t * 10) * 0.05 : 0)
+                            gaitSy = 1.06
+                            gaitSx = 0.95
                         }
                     case .prance:
-                        // 黑猫式优雅猫步：流畅伸展 + 轻盈微弹
-                        u.x += u.dir * u.walkSpeed * (0.90 + 0.25 * absS) * dt
+                        u.x += u.dir * u.walkSpeed * (0.88 + 0.26 * absS) * dt
                         gaitBounce = absS * 4.2
-                        gaitTilt = s * 0.075 - 0.045 + Cfg.windBias * 0.05 * u.dir
+                        gaitTilt = s * 0.065 - 0.04 + Cfg.windBias * 0.04 * u.dir
                         gaitSy = 0.96 + absS * 0.08
-                        gaitSx = 1.03 - absS * 0.04
-                    case .twirler:
-                        // 粉雨衣女孩：轻盈摇曳步伐
-                        u.x += u.dir * u.walkSpeed * dt
-                        gaitBounce = absS * 3.8
-                        gaitTilt = s * 0.105 + Cfg.windBias * 0.05 * u.dir
-                        gaitSy = 0.96 + absS * 0.07
-                        gaitSx = 1.03 - absS * 0.04
-                    case .jaunt:
-                        // 鹅黄雨衣小男孩：稳健活泼踏步
-                        u.x += u.dir * u.walkSpeed * dt
-                        gaitBounce = absS * 3.6
-                        gaitTilt = s * 0.08 - 0.03 + Cfg.windBias * 0.05 * u.dir
-                        gaitSy = 0.96 + absS * 0.07
                         gaitSx = 1.03 - absS * 0.04
                     }
 
                     u.legL?.zRotation = s * 0.45
                     u.legR?.zRotation = -s * 0.45
 
-                    // 在底部浅水洼散步时，每走几步自动踏出小水花涟漪
                     if onWaterSurface && u.hopY <= 1.0 {
                         u.stepSplashAcc += dt
                         let interval: CGFloat = (u.gait == .waddle) ? 0.95 : 0.65
@@ -2088,51 +2337,81 @@ extension SnowScene {
                         }
                     }
 
-                    // 自主触发丰富的小动作，让每个伙伴都像有灵魂的小精灵
+                    // 自主切换多种生动 3D 动作：正面回头朝你挥手 / 蓄力大跳 / 3D 展示台自旋 / 追逐小伙伴 / 冲刺
                     if u.behaviorCooldown <= 0 && u.hopY <= 1.0 {
                         let roll = CGFloat.random(in: 0...1)
-                        if roll < 0.30 {
-                            // 停下来好奇张望（可能会悄悄回头看一眼再继续）
-                            let dur = rnd(1.0, 2.2)
-                            let peek: CGFloat = Bool.random() ? -u.dir : u.dir
-                            u.behavior = .idleLook(remaining: dur, peekDir: peek)
-                        } else if roll < 0.56 {
-                            // 蓄力原地兴奋踩水跳跃！
-                            u.behavior = .crouchHop(elapsed: 0, crouchDur: 0.14, launched: false)
-                        } else if roll < 0.78 || (u.gait == .twirler && roll < 0.90) {
-                            // 开心转伞甩水珠！
-                            let dur = rnd(0.55, 0.78)
+                        if roll < 0.28 {
+                            // 转身正对镜头挥手打招呼（打破 2D 纸片感的关键立体互动！）
+                            let dur = rnd(1.4, 2.3)
+                            u.behavior = .waveAtYou(remaining: dur, duration: dur)
+                            if CGFloat.random(in: 0...1) < 0.65 {
+                                spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["👋", "✨", "💛"])
+                            }
+                        } else if roll < 0.50 {
+                            // 蓄力压扁 → 切到闭眼大笑腾空跳（.jump）！
+                            u.behavior = .crouchHop(elapsed: 0, crouchDur: 0.15, launched: false)
+                        } else if roll < 0.68 && u.isQuadruped {
+                            u.behavior = .dashBurst(remaining: rnd(0.65, 1.15))
+                        } else if roll < 0.68 {
+                            // 3D 旋转展示台自旋（旋转中途切正面 .wave 姿态，甩出细碎水珠！）
+                            let dur = rnd(0.65, 0.85)
                             u.behavior = .happyTwirl(remaining: dur, duration: dur)
                             for _ in 0..<5 {
-                                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 48),
-                                                vel: CGVector(dx: rnd(-75, 75), dy: rnd(35, 90)))
+                                spawnBounceDrop(at: CGPoint(x: u.x + rnd(-16, 16), y: u.y + 50),
+                                                vel: CGVector(dx: rnd(-75, 75), dy: rnd(38, 92)))
                             }
-                        } else if roll < 0.90 {
-                            // 欢快小冲刺一段！
-                            u.behavior = .dashBurst(remaining: rnd(0.8, 1.5))
+                        } else if roll < 0.73, u.greetCooldown <= 0, let targetIdx = findChaseTarget(for: idx, walker: u) {
+                            // 发现附近的小伙伴，欢快追过去找 TA 玩！
+                            u.behavior = .chaseBuddy(targetIdx: targetIdx, remaining: rnd(1.8, 3.0))
                             u.squash = 0.14
+                            spawnBuddyEmote(at: CGPoint(x: u.x, y: u.y + 66), symbols: ["🎵", "✨"])
+                        } else if roll < 0.92 {
+                            // 停下回头张望雨景
+                            let dur = rnd(1.0, 1.8)
+                            let peek: CGFloat = Bool.random() ? -u.dir : u.dir
+                            u.behavior = .idleLook(remaining: dur, peekDir: peek)
                         } else {
-                            // 优雅转身小跳
-                            u.dir = -u.dir
-                            u.hopVy = 75
-                            u.behaviorCooldown = rnd(2.2, 4.5)
+                            // 欢快小冲刺
+                            u.behavior = .dashBurst(remaining: rnd(0.8, 1.4))
+                            u.squash = 0.14
                         }
+                    }
+
+                case .waveAtYou(let rem, let duration):
+                    let nextRem = rem - dt
+                    let p = 1.0 - max(0, nextRem / max(0.01, duration))
+                    desiredPose = (u.hopY > 8.0) ? .jump : .wave
+                    // 面对屏幕开心左右摇晃挥手 + 轻微呼吸弹性
+                    let waveRock = sin(t * 6.5 + u.stepPhase)
+                    gaitTilt = waveRock * 0.085
+                    gaitBounce = abs(waveRock) * 2.2
+                    gaitSy = 1.0 + sin(t * 4.2 + u.stepPhase) * 0.03
+                    gaitSx = 1.0 - sin(t * 4.2 + u.stepPhase) * 0.02
+                    if p > 0.45 && p < 0.50 && u.hopY <= 0.5 && CGFloat.random(in: 0...1) < 0.25 {
+                        u.hopVy = 78
+                    }
+                    if nextRem <= 0 {
+                        if CGFloat.random(in: 0...1) < 0.12 { u.dir = -u.dir }
+                        u.behavior = .walk
+                        u.behaviorCooldown = rnd(2.6, 5.2)
+                    } else {
+                        u.behavior = .waveAtYou(remaining: nextRem, duration: duration)
                     }
 
                 case .idleLook(let rem, let peekDir):
                     let nextRem = rem - dt
+                    desiredPose = .walkA
                     let breath = sin(t * 3.0 + u.stepPhase)
                     gaitSy = 1.0 + breath * 0.032
                     gaitSx = 1.0 - breath * 0.022
-                    // 停下来歪头左右看雨景
-                    gaitTilt = sin(t * 2.4 + u.stepPhase) * 0.095 + Cfg.windBias * 0.05
+                    gaitTilt = sin(t * 2.4 + u.stepPhase) * 0.085 + Cfg.windBias * 0.04
                     if rem < 0.65 && rem > 0.25 {
                         u.dir = peekDir
                     }
                     if nextRem <= 0 {
                         if CGFloat.random(in: 0...1) < 0.45 { u.dir = -u.dir }
                         u.behavior = .walk
-                        u.behaviorCooldown = rnd(2.2, 4.8)
+                        u.behaviorCooldown = rnd(2.4, 4.8)
                     } else {
                         u.behavior = .idleLook(remaining: nextRem, peekDir: peekDir)
                     }
@@ -2140,33 +2419,34 @@ extension SnowScene {
                 case .crouchHop(let elapsed, let crouchDur, let launched):
                     let nextElapsed = elapsed + dt
                     if !launched {
-                        // 蓄力下蹲压扁
+                        desiredPose = .walkA
                         let p = min(1.0, nextElapsed / crouchDur)
-                        gaitSy = 1.0 - 0.18 * p
+                        gaitSy = 1.0 - 0.19 * p
                         gaitSx = 1.0 + 0.16 * p
-                        gaitTilt = 0.06 * p
+                        gaitTilt = 0.05 * p
                         if nextElapsed >= crouchDur {
-                            u.hopVy = rnd(140, 178)
+                            u.hopVy = rnd(148, 188)
                             u.squash = 0.20
+                            desiredPose = .jump
                             u.behavior = .crouchHop(elapsed: nextElapsed, crouchDur: crouchDur, launched: true)
                             if onWaterSurface {
                                 for _ in 0..<4 {
                                     spawnBounceDrop(at: CGPoint(x: u.x + rnd(-12, 12), y: u.y + 4),
-                                                    vel: CGVector(dx: rnd(-65, 65), dy: rnd(55, 110)))
+                                                    vel: CGVector(dx: rnd(-68, 68), dy: rnd(58, 115)))
                                 }
                             }
                         } else {
                             u.behavior = .crouchHop(elapsed: nextElapsed, crouchDur: crouchDur, launched: false)
                         }
                     } else {
-                        // 腾空欢快微前跃 + 轻微旋转摆动
-                        u.x += u.dir * u.walkSpeed * 0.65 * dt
-                        gaitTilt = sin(nextElapsed * 14) * 0.12
+                        desiredPose = .jump
+                        u.x += u.dir * u.walkSpeed * 0.70 * dt
+                        gaitTilt = sin(nextElapsed * 12) * 0.10
                         gaitSy = 1.06
                         gaitSx = 0.95
                         if u.hopY <= 0.5 && u.hopVy <= 0 {
                             u.behavior = .walk
-                            u.behaviorCooldown = rnd(2.4, 5.0)
+                            u.behaviorCooldown = rnd(2.6, 5.2)
                         } else {
                             u.behavior = .crouchHop(elapsed: nextElapsed, crouchDur: crouchDur, launched: true)
                         }
@@ -2175,55 +2455,141 @@ extension SnowScene {
                 case .happyTwirl(let rem, let duration):
                     let nextRem = rem - dt
                     let p = 1.0 - max(0, nextRem / max(0.01, duration))
+                    // 旋转经过正面区间 [0.25, 0.75] 时切到正面 .wave 姿态，像真实 3D 盲盒转盘旋转！
+                    desiredPose = (p >= 0.25 && p <= 0.75) ? .wave : .walkA
                     u.umbrella.xScale = cos(p * .pi * 2.0)
-                    gaitBounce = sin(p * .pi) * 9.0
-                    gaitTilt = sin(p * .pi * 2.0) * 0.11
-                    gaitSy = 1.0 + sin(p * .pi) * 0.09
-                    gaitSx = 1.0 - sin(p * .pi) * 0.05
+                    gaitBounce = sin(p * .pi) * 10.0
+                    gaitTilt = sin(p * .pi * 2.0) * 0.09
+                    gaitSy = 1.0 + sin(p * .pi) * 0.08
+                    gaitSx = 1.0 - sin(p * .pi) * 0.04
                     if nextRem <= 0 {
                         u.umbrella.xScale = 1.0
                         u.squash = -0.12
                         u.behavior = .walk
-                        u.behaviorCooldown = rnd(2.6, 5.4)
+                        u.behaviorCooldown = rnd(2.8, 5.5)
                     } else {
                         u.behavior = .happyTwirl(remaining: nextRem, duration: duration)
                     }
 
+                case .passing(let elapsed, let duration, let distance, let lift):
+                    // 借伞滑过邻居。起落保留步速，中段加速，脚底阴影仍贴着原来的台面。
+                    let p = min(1, (elapsed + dt) / duration)
+                    let previous = elapsed / duration
+                    let extra = distance - u.walkSpeed * duration
+                    let eased = p * p * (3 - 2 * p) - previous * previous * (3 - 2 * previous)
+                    u.x += u.dir * ((p - previous) * duration * u.walkSpeed + eased * extra)
+                    let arc = sin(.pi * p)
+                    gaitBounce = arc * lift
+                    // 步子沉的伙伴走低弧线、稍稍向后景让路；轻盈的伙伴跳得更高。
+                    let depth = 1 - (lift < 52 ? 0.13 : 0.04) * arc
+                    desiredPose = arc > 0.18 ? .jump : .walkA
+                    gaitTilt = -0.11 * cos(.pi * p)
+                    gaitSx = depth
+                    gaitSy = depth + 0.035 * sin(.pi * 2 * p)
+                    if p >= 1 {
+                        u.squash = -0.13
+                        u.behavior = .walk
+                        u.behaviorCooldown = max(u.behaviorCooldown, 0.65)
+                    } else {
+                        u.behavior = .passing(elapsed: elapsed + dt, duration: duration, distance: distance, lift: lift)
+                    }
+
                 case .dashBurst(let rem):
                     let nextRem = rem - dt
-                    u.stepPhase += dt * 13.5
-                    let absS = abs(sin(u.stepPhase))
-                    u.x += u.dir * u.walkSpeed * 1.85 * dt
-                    gaitBounce = absS * 5.6
-                    gaitTilt = -0.11 + sin(u.stepPhase) * 0.08
-                    gaitSy = 0.93 + absS * 0.12
-                    gaitSx = 1.07 - absS * 0.08
+                    u.stepPhase += dt * 13.0
+                    let s = sin(u.stepPhase)
+                    let absS = abs(s)
+                    desiredPose = u.stridePose(s)
+                    u.x += u.dir * u.walkSpeed * 1.80 * dt
+                    gaitBounce = absS * 5.4
+                    gaitTilt = -0.10 + s * 0.07
+                    gaitSy = 0.94 + absS * 0.11
+                    gaitSx = 1.06 - absS * 0.07
                     if onWaterSurface && CGFloat.random(in: 0...1) < dt * 7.0 {
                         spawnBounceDrop(at: CGPoint(x: u.x - u.dir * 8, y: u.y + 3),
                                         vel: CGVector(dx: -u.dir * rnd(35, 70), dy: rnd(38, 76)))
                     }
                     if nextRem <= 0 {
                         u.behavior = .walk
-                        u.behaviorCooldown = rnd(2.0, 4.2)
+                        u.behaviorCooldown = rnd(2.2, 4.4)
                     } else {
                         u.behavior = .dashBurst(remaining: nextRem)
                     }
+
+                case .chaseBuddy(let targetIdx, let rem):
+                    let nextRem = rem - dt
+                    if targetIdx < umbrellaWalkers.count && targetIdx != idx {
+                        let target = umbrellaWalkers[targetIdx]
+                        let dx = target.x - u.x
+                        if abs(dx) < 94 || nextRem <= 0 || target.gliding || target.dragging || abs(target.y - u.y) > 22 {
+                            // 追上伙伴了！一起正面朝镜头开心挥手小跳！
+                            let dur = rnd(1.2, 1.8)
+                            u.behavior = .waveAtYou(remaining: dur, duration: dur)
+                            u.hopVy = 95
+                            u.behaviorCooldown = rnd(3.2, 6.0)
+                        } else {
+                            u.dir = dx >= 0 ? 1 : -1
+                            u.stepPhase += dt * 12.5
+                            let s = sin(u.stepPhase)
+                            let absS = abs(s)
+                            desiredPose = u.stridePose(s)
+                            u.x += u.dir * u.walkSpeed * 1.65 * dt
+                            gaitBounce = absS * 5.2
+                            gaitTilt = -0.09 + s * 0.07
+                            gaitSy = 0.94 + absS * 0.10
+                            gaitSx = 1.05 - absS * 0.06
+                            u.behavior = .chaseBuddy(targetIdx: targetIdx, remaining: nextRem)
+                        }
+                    } else {
+                        u.behavior = .walk
+                        u.behaviorCooldown = rnd(2.0, 4.0)
+                    }
                 }
 
-                // 组合最终弹性形变与阴影缩放
-                let totalY = u.hopY + gaitBounce
+                // 如果正在高跳（例如被闪电吓跳/擦肩跳），自动展示 .jump 腾空姿态
+                if u.isQuadruped && (u.hopY > 0 || u.hopVy > 0) {
+                    desiredPose = .jump
+                } else if u.hopY > 8.0 && !isFrontWave {
+                    desiredPose = .jump
+                }
+                u.setPose(desiredPose)
+                if u.isQuadruped {
+                    u.setPetStride(u.currentPose == .walkA && u.forwardSpeed > 0 ? u.stepPhase : nil)
+                }
+
+                // 乳白米努特高频蓬松抖毛甩水珠特效
+                if u.furShakeTimer > 0 {
+                    u.furShakeTimer = max(0, u.furShakeTimer - dt)
+                    let shake = sin(t * 48.0) * (u.furShakeTimer / 0.56)
+                    gaitTilt += shake * 0.14
+                    gaitSx *= (1.0 + shake * 0.06)
+                }
+
+                // 组合最终弹性形变、接触阴影与实时水面立体倒影
+                let totalY = min(u.hopY + gaitBounce, max(0, size.height - 74 - max(u.y, floorY)))
                 u.body.position.y = totalY
                 u.umbrella.zRotation = gaitTilt
-                let sx = gaitSx * (1.0 - u.squash * 0.65)
-                let sy = gaitSy * (1.0 + u.squash * 0.75)
+                let sx = gaitSx * (1.0 - u.squash * 0.60)
+                let sy = gaitSy * (1.0 + u.squash * 0.70)
                 u.body.xScale = safeFacing * sx
                 u.body.yScale = sy
 
+                let airFactor = max(0.28, 1.0 - totalY / 42.0)
                 if let sh = u.shadowNode {
-                    let airFactor = max(0.35, 1.0 - totalY / 38.0)
                     sh.xScale = airFactor * sx
                     sh.yScale = airFactor
-                    sh.alpha = onWaterSurface ? 0.50 * airFactor : 0.78 * airFactor
+                    sh.alpha = onWaterSurface ? 0.52 * airFactor : 0.80 * airFactor
+                }
+                if let refl = u.reflectionSprite {
+                    if onWaterSurface || u.onDock {
+                        refl.xScale = safeFacing * sx * u.umbrella.xScale
+                        refl.yScale = -0.34 * sy * airFactor
+                        refl.position.y = 2.0 - totalY * 0.28
+                        refl.zRotation = -gaitTilt * 0.55
+                        refl.alpha = (onWaterSurface ? 0.24 : 0.14) * airFactor * airFactor
+                    } else {
+                        refl.alpha = 0
+                    }
                 }
 
                 // 支撑检测：走到窗口尽头优雅撑伞飘下去！
@@ -2237,50 +2603,125 @@ extension SnowScene {
                         if let c = wp.col(at: u.x) { u.root.isHidden = wp.occ[c] }
                     }
                 } else if u.onDock {
-                    if let d = dockPile {
-                        if u.x < d.minX + 8 || u.x > d.minX + d.width - 8 {
-                            u.onDock = false; u.gliding = true; u.vx = u.dir * 40; u.vy = 36; u.squash = 0.16; u.hopY = 0; u.hopVy = 0
-                        } else {
-                            u.y = d.topY
-                            u.root.isHidden = false
-                        }
+                    u.dockStay -= dt
+                    if let d = dock, u.dockStay > 0, u.x >= d.minX - 24, u.x <= d.maxX + 24 {
+                        u.y = d.maxY
+                        u.root.isHidden = false
+                        if u.x < d.minX + 18 { u.x = d.minX + 18; u.dir = 1 }
+                        if u.x > d.maxX - 18 { u.x = d.maxX - 18; u.dir = -1 }
                     } else {
-                        u.onDock = false; u.gliding = true; u.vy = -20; u.hopY = 0; u.hopVy = 0
+                        u.onDock = false
+                        u.dockCooldown = rnd(8, 16)
+                        u.gliding = true
+                        u.vx = u.dir * 50; u.vy = 36
+                        u.hopY = 0; u.hopVy = 0
                     }
                 } else {
                     u.root.isHidden = false
-                    u.y = max(2, (rainFlood?.surfaceY(at: u.x, time: t) ?? 8) - 2)
+                    u.y = max(2, min(highestFoot, (rainFlood?.surfaceY(at: u.x, time: t) ?? 8) - 2))
                     if u.x < 28 { u.x = 28; u.dir = 1 }
                     else if u.x > size.width - 28 { u.x = size.width - 28; u.dir = -1 }
+                }
+                if u.gliding && u.isPassing {
+                    u.y += totalY
+                    u.body.position.y = 0
+                    u.behavior = .walk
                 }
             }
 
             u.root.position = CGPoint(x: u.x, y: u.y)
         }
 
-        // 伙伴擦肩打招呼：两位吉卜力小伙伴在同平面相遇时会同时开心小跳并冒出爱心/音符！
-        let n = umbrellaWalkers.count
-        if n >= 2 {
-            for i in 0..<(n - 1) {
-                let a = umbrellaWalkers[i]
-                guard !a.gliding, !a.dragging, !a.root.isHidden, a.greetCooldown <= 0 else { continue }
-                for j in (i + 1)..<n {
-                    let b = umbrellaWalkers[j]
-                    guard !b.gliding, !b.dragging, !b.root.isHidden, b.greetCooldown <= 0 else { continue }
-                    if abs(a.x - b.x) < 46 && abs(a.y - b.y) < 16 {
-                        a.greetCooldown = rnd(7.0, 12.0)
-                        b.greetCooldown = rnd(7.0, 12.0)
-                        a.hopVy = max(a.hopVy, rnd(95, 125))
-                        b.hopVy = max(b.hopVy, rnd(95, 125))
-                        a.squash = 0.16
-                        b.squash = 0.16
-                        spawnBuddyEmote(at: CGPoint(x: (a.x + b.x) * 0.5, y: max(a.y, b.y) + 64),
-                                        symbols: ["✨", "💛", "🎵", "🌸"])
-                        break
+        planPasses()
+        separateWalkers(dt)
+    }
+
+    // 只考虑正前方即将碰面的邻居。迎面时由一只借道，同向时快的超越慢的。
+    private func planPasses() {
+        let row = umbrellaWalkers.filter { !$0.dragging && !$0.gliding && !$0.root.isHidden }
+            .sorted { $0.x < $1.x }
+        for (left, right) in zip(row, row.dropFirst()) {
+            let gap = right.x - left.x
+            guard gap < 96, abs(left.y - right.y) < 36, !left.isPassing, !right.isPassing else { continue }
+            let lv = left.dir * left.forwardSpeed
+            let rv = right.dir * right.forwardSpeed
+            let closing = lv - rv
+            guard closing > 4, gap < 79 + min(16, closing * 0.16) else { continue }
+            let headOn = lv > 0 && rv < 0
+            let goRight = headOn ? rnd(0, closing) < lv : lv > 0
+            let passer = goRight ? left : right
+            let neighbor = goRight ? right : left
+            // 前方的宠物已经要到屏幕边缘折返时，稍等它转身再会合。
+            let runway = goRight ? size.width - 28 - passer.x : passer.x - 28
+            if !headOn && neighbor.forwardSpeed > 0 && runway < gap + 45 { continue }
+            guard passer.hopY < 6, passer.hopVy <= 0 else { continue }
+            let duration = headOn ? rnd(1.1, 1.42) : rnd(1.42, 1.75)
+            let drift = (goRight ? rv : -lv) * duration
+            let distance = min(runway, max(92, gap + 68 + drift))
+            guard distance > 0 else { continue }
+            let arc = passer.gait == .waddle ? rnd(43, 51) : rnd(55, 74)
+            let lift = min(arc, max(12, size.height - passer.y - 68))
+            passer.behavior = .passing(elapsed: 0, duration: duration, distance: distance, lift: lift)
+            if headOn && left.greetCooldown <= 0 && right.greetCooldown <= 0 {
+                left.greetCooldown = rnd(12, 20)
+                right.greetCooldown = rnd(12, 20)
+                BuddySFXEngine.shared.playBuddyGreet()
+                spawnBuddyEmote(at: CGPoint(x: neighbor.x, y: neighbor.y + 68), symbols: ["✨", "💛", "🎵", "🌸"])
+            }
+        }
+    }
+
+    // 仅在同一高度让路。先求整排目标位置，再限速靠近，避免多只相互推挤和瞬移。
+    private func separateWalkers(_ dt: CGFloat) {
+        let walkers = umbrellaWalkers.filter { !$0.dragging && !$0.isPassing && !$0.root.isHidden }
+        guard walkers.count > 1 else { return }
+        // 飘降时也会被同向风吹到一起，但不让空中的伙伴推着地面伙伴跑。
+        var pending = walkers.sorted { a, b in a.gliding == b.gliding ? a.y < b.y : !a.gliding }
+        while let first = pending.first {
+            let count = pending.prefix { $0.gliding == first.gliding && $0.y - first.y < 36 }.count
+            let row = pending.prefix(count).sorted { $0.x < $1.x }
+            pending.removeFirst(count)
+            guard count > 1 else { continue }
+            // 与地面的 28pt 折返点一致，不能先把它推回去导致一直朝墙走。
+            let edge = min(28, size.width / 2)
+            let gap = min(78, (size.width - 2 * edge) / CGFloat(count - 1))
+            // 把间隔从坐标中扣除，合并逆序段并取均值，让拥挤区域向两边均匀展开。
+            var blocks: [(mean: CGFloat, count: Int)] = []
+            for (i, u) in row.enumerated() {
+                var mean = u.x - CGFloat(i) * gap
+                var n = 1
+                while let last = blocks.last, last.mean > mean {
+                    blocks.removeLast()
+                    mean = (mean * CGFloat(n) + last.mean * CGFloat(last.count)) / CGFloat(n + last.count)
+                    n += last.count
+                }
+                blocks.append((mean, n))
+            }
+            var index = 0
+            for block in blocks {
+                let base = max(edge, min(size.width - edge - CGFloat(count - 1) * gap, block.mean))
+                for _ in 0..<block.count {
+                    let u = row[index]
+                    let delta = base + CGFloat(index) * gap - u.x
+                    if abs(delta) > 0.01 {
+                        let limit = (u.gliding ? 210 : 150) * dt
+                        u.x += max(-limit, min(limit, delta))
+                        u.root.position.x = u.x
                     }
+                    index += 1
                 }
             }
         }
+    }
+
+    private func findChaseTarget(for selfIdx: Int, walker u: UmbrellaWalker) -> Int? {
+        for (j, other) in umbrellaWalkers.enumerated() where j != selfIdx {
+            if !other.gliding && !other.dragging && !other.root.isHidden && other.greetCooldown <= 0 &&
+               abs(other.y - u.y) < 18 && abs(other.x - u.x) > 145 && abs(other.x - u.x) < 300 {
+                return j
+            }
+        }
+        return nil
     }
 
     // MARK: - 专注退避
